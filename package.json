@@ -1,0 +1,35 @@
+{
+  "name": "pi-evals",
+  "version": "1.0.0",
+  "description": "Global Pi analytics, LLM-judged scoring and isolated model benchmarks with comparisons.",
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@minhtri2710/pi-durable-shared": "latest",
+    "yaml": "2.9.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=1.10.0",
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "typebox": ">=1.4.7"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "^22.20.7",
+    "typebox": "1.4.7",
+    "typescript": "^7.0.2"
+  },
+  "scripts": {
+    "test": "node --test *.test.ts",
+    "typecheck": "tsc -p ."
+  }
+}

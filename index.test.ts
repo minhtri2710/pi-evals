@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
+import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import extension, { evalsDir, periodFilter, storedSession } from "./index.ts";
+import { activeRuns } from "./bench.ts";
+
+const NOW = Date.parse("2026-12-14T00:00:00Z");
+test("periodFilter reads 24h, 7d, 4w and all, and refuses anything else", () => {
+  assert.equal(periodFilter("24h", undefined, NOW).sinceMs, NOW - 86_400_000);
+  assert.equal(periodFilter(undefined, undefined, NOW).sinceMs, NOW - 30 * 86_400_000);
+  assert.equal(periodFilter("4w", "repo", NOW).project, "repo");
+  assert.equal(periodFilter("all", undefined, NOW).sinceMs, undefined);
+  assert.throws(() => periodFilter("yesterday", undefined), /period must look like/);
+});
+
+/** Loads the extension against a temporary agent dir with a faux model registered in a real ModelRegistry. */
+async function load(options: { hasUI: boolean; confirm?: boolean }) {
+  const agentDir = await mkdtemp(join(tmpdir(), "evals-ext-"));
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "m", cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }] });
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+  runtime.registerNativeProvider(faux.provider);
+  const registry = new ModelRegistry(runtime);
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, handlers: Record<string, any> = {}, usage: any[] = [], confirms: string[] = [];
+  const pi = { registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (event: string, handler: any) => { handlers[event] = handler; }, appendUsage: (record: any) => usage.push(record), getSettings: () => ({}) } as any;
+  extension(pi);
+  const branch = [{ role: "user", content: "fix the bug" }, { role: "assistant", content: [{ type: "text", text: "fixed" }] }];
+  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: () => {}, setStatus: () => {} } } as any;
+  return { agentDir, faux, tools, commands, handlers, usage, confirms, ctx, done: () => rm(agentDir, { recursive: true, force: true }) };
+}
+
+test("all five tools share the deferred eval namespace; read-only ones say so", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    assert.deepEqual(Object.keys(e.tools).sort(), ["eval_benchmark", "eval_cancel", "eval_compare", "eval_read", "eval_score"]);
+    for (const tool of Object.values(e.tools)) assert.deepEqual([tool.exposure, tool.namespace.name], ["deferred", "eval"]);
+    assert.equal(e.tools.eval_read.annotations.readOnlyHint, true);
+    assert.equal(e.tools.eval_compare.annotations.readOnlyHint, true);
+    assert.equal(evalsDir(), join(e.agentDir, "evals"), "data lives under the agent dir");
+  } finally { await e.done(); }
+});
+
+test("eval_score asks first, records the verdict and its usage; without a UI it refuses before any call", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    await writeFile(join(evalsDir(), "scorers", "correctness.md"), "---\ndescription: Did it work\n---\nScore whether the fix is verified.\n");
+    e.faux.setResponses([fauxAssistantMessage('{"score": 6, "rationale": "claimed, not verified", "findings": ["no test run"]}')]);
+    const result = await e.tools.eval_score.execute("t", { scorers: ["correctness"] }, undefined, undefined, e.ctx);
+    assert.match(result.content[0].text, /correctness: 6\/10 · claimed, not verified\n {2}- no test run/);
+    assert.equal(e.confirms.length, 1);
+    assert.deepEqual(e.usage.map((record) => [record.kind, record.provider, record.model]), [["eval-judge", "faux", "m"]]);
+    const read = await e.tools.eval_read.execute("t", { view: "scores", id: "session:current" }, undefined, undefined, e.ctx);
+    assert.match(read.content[0].text, /session:current · correctness 6\/10 by faux\/m/);
+    await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["nope"] }, undefined, undefined, e.ctx), /no scorer nope/);
+  } finally { await e.done(); }
+  const headless = await load({ hasUI: false });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    await writeFile(join(evalsDir(), "scorers", "q.md"), "---\ndescription: d\n---\nr\n");
+    await assert.rejects(headless.tools.eval_score.execute("t", { scorers: ["q"] }, undefined, undefined, headless.ctx), /approval/);
+    assert.equal(headless.faux.state.callCount, 0);
+  } finally { await headless.done(); }
+});
+
+test("a declined benchmark spends nothing; an approved one runs through the session's providers and reports usage", async () => {
+  const e = await load({ hasUI: true, confirm: false });
+  const repo = join(e.agentDir, "repo");
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q"); await writeFile(join(repo, "a"), "a"); git("add", "."); git("commit", "-qm", "init");
+    const sha = git("rev-parse", "HEAD");
+    await mkdir(join(evalsDir(), "suites", "s", "tasks"), { recursive: true });
+    await writeFile(join(evalsDir(), "suites", "s", "suite.yaml"), "configs: [{ name: a, model: faux/m, thinking: off }]\nlimits: { maxCostUsd: 1 }\n");
+    await writeFile(join(evalsDir(), "suites", "s", "tasks", "t.yaml"), `repo: ${repo}\ncommit: ${sha}\nprompt: write out\nchecks: [test -f out]\ntools: [write]\n`);
+    await assert.rejects(e.tools.eval_benchmark.execute("t", { suite: "s" }, undefined, undefined, e.ctx), /declined/);
+    assert.equal(e.faux.state.callCount, 0);
+    e.ctx.ui.confirm = async () => true;
+    e.faux.setResponses([fauxAssistantMessage([fauxToolCall("write", { path: "out", content: "x" })], { stopReason: "toolUse" }), fauxAssistantMessage("done")]);
+    const result = await e.tools.eval_benchmark.execute("t", { suite: "s" }, undefined, undefined, e.ctx);
+    assert.match(result.content[0].text, /· done · .* passed 1/);
+    assert.deepEqual(e.usage.map((record) => record.kind), ["eval-benchmark"]);
+    const runs = await e.tools.eval_read.execute("t", { view: "runs" }, undefined, undefined, e.ctx);
+    assert.match(runs.content[0].text, /· s · done · 1 trials/);
+    const suites = await e.tools.eval_read.execute("t", { view: "suites" }, undefined, undefined, e.ctx);
+    assert.match(suites.content[0].text, /^s: 1 tasks × 1 configs × 1 reps · budget \$1/);
+  } finally { await e.done(); }
+});
+
+test("a session file is read without being rewritten", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "evals-sess-"));
+  try {
+    const file = join(dir, "s.jsonl");
+    const source = [JSON.stringify({ type: "session", version: 1, id: "old", timestamp: "2026-01-01T00:00:00Z", cwd: dir }), JSON.stringify({ type: "message", timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "hi", timestamp: 1 } })].join("\n") + "\n";
+    await writeFile(file, source);
+    const stored = await storedSession(file);
+    assert.equal(stored.id, "old");
+    assert.equal(stored.messages.length, 1, "a version 1 session is migrated in memory");
+    assert.equal(execFileSync("cat", [file], { encoding: "utf8" }), source);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("session_shutdown cancels a running benchmark except on reload", async () => {
+  const e = await load({ hasUI: true });
+  const repo = join(e.agentDir, "repo");
+  try {
+    await mkdir(repo);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q"); await writeFile(join(repo, "a"), "a"); git("add", "."); git("commit", "-qm", "init");
+    await mkdir(join(evalsDir(), "suites", "s", "tasks"), { recursive: true });
+    await writeFile(join(evalsDir(), "suites", "s", "suite.yaml"), "configs: [{ name: a, model: faux/m }]\nlimits: { maxCostUsd: 1 }\n");
+    await writeFile(join(evalsDir(), "suites", "s", "tasks", "t.yaml"), `repo: ${repo}\ncommit: ${git("rev-parse", "HEAD")}\nprompt: p\nsetup: [sleep 30]\n`);
+    const run = e.tools.eval_benchmark.execute("t", { suite: "s" }, undefined, undefined, e.ctx);
+    for (let i = 0; i < 200 && !activeRuns().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await e.handlers.session_shutdown({ reason: "reload" });
+    assert.equal(activeRuns().length, 1, "a reload keeps the run");
+    await e.handlers.session_shutdown({ reason: "quit" });
+    assert.match((await run).content[0].text, /· cancelled ·/);
+    assert.deepEqual(activeRuns(), []);
+  } finally { await e.done(); }
+});
