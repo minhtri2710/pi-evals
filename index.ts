@@ -129,7 +129,15 @@ export default function (pi: ExtensionAPI) {
     let target: string, messages: readonly unknown[];
     if (!params.session) { target = `session:${ctx.sessionManager.getSessionId()}`; messages = ctx.sessionManager.buildSessionProjection().messages; }
     else {
-      const path = params.session.endsWith(".jsonl") ? params.session : (await withIndex(signal, (db) => db.prepare("SELECT path FROM sessions WHERE id = ?").get(params.session!) as { path: string } | undefined))?.path;
+      const path = params.session.endsWith(".jsonl") ? params.session : await withIndex(signal, (db) => {
+        const exact = db.prepare("SELECT path FROM sessions WHERE id = ?").get(params.session!) as { path: string } | undefined;
+        if (exact) return exact.path;
+        const escaped = params.session!.replace(/[\\%_]/g, (c) => `\\${c}`);
+        const matches = db.prepare("SELECT id, path FROM sessions WHERE id LIKE ? ESCAPE '\\' ORDER BY created DESC LIMIT 10").all(`${escaped}%`) as { id: string; path: string }[];
+        if (matches.length === 1) return matches[0]!.path;
+        if (matches.length > 1) throw new Error(`ambiguous session prefix ${params.session}: matches ${matches.map((row) => row.id).join(", ")}`);
+        return undefined;
+      });
       if (!path) throw new Error(`no session ${params.session}`);
       const stored = await storedSession(path);
       target = `session:${stored.id}`;

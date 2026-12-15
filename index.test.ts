@@ -125,3 +125,23 @@ test("session_shutdown cancels a running benchmark except on reload", async () =
     assert.deepEqual(activeRuns(), []);
   } finally { await e.done(); }
 });
+
+test("eval_score resolves a unique session id prefix and rejects an ambiguous one", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const sessionsDir = join(e.agentDir, "sessions", "proj");
+    await mkdir(sessionsDir, { recursive: true });
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    await writeFile(join(evalsDir(), "scorers", "q.md"), "---\ndescription: d\n---\nr\n");
+    const makeSession = (id: string) => [
+      JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-01-01T00:00:00Z", cwd: e.agentDir }),
+      JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: "2026-01-01T00:00:01Z", message: { role: "user", content: "hi", timestamp: 1 } }),
+    ].join("\n") + "\n";
+    await writeFile(join(sessionsDir, "a.jsonl"), makeSession("abcd1111-0000-0000-0000-000000000001"));
+    await writeFile(join(sessionsDir, "b.jsonl"), makeSession("abcd2222-0000-0000-0000-000000000002"));
+    e.faux.setResponses([fauxAssistantMessage('{"score": 8, "rationale": "ok", "findings": []}')]);
+    const res = await e.tools.eval_score.execute("t", { scorers: ["q"], session: "abcd1111" }, undefined, undefined, e.ctx);
+    assert.match(res.content[0].text, /session:abcd1111-0000-0000-0000-000000000001/);
+    await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"], session: "abcd" }, undefined, undefined, e.ctx), /ambiguous session prefix abcd/);
+  } finally { await e.done(); }
+});
