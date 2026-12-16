@@ -8,8 +8,8 @@ export type Scorer = { name: string; description: string; judge?: string; rubric
 export type Config = { name: string; model: string; thinking: Thinking };
 /**
  * A task pinned to a repository commit: `setup` runs in a fresh clone at `commit` before the agent, the agent gets the
- * prompt there, then `checks` run there. The agent's tools and the checks run confined to the clone (see sandbox.ts);
- * `network` lets the checks open connections. The agent's own tools never have network.
+ * prompt there, then `checks` run there. Setup, the agent's bash and the checks run in microVMs over the clone (see
+ * sandbox.ts); setup has public HTTP(S), `network` gives it to the checks, and the agent never has network.
  */
 export type Task = { name: string; repo: string; commit: string; prompt: string; setup: string[]; checks: string[]; tools: string[]; network: boolean };
 export type Suite = { name: string; description: string; tasks: Task[]; configs: Config[]; repetitions: number; scorers: string[]; judge?: string; limits: Limits };

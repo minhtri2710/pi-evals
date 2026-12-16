@@ -125,13 +125,14 @@ test("the turn limit stops a trial that keeps calling tools", async () => {
 test("cancelling aborts the trial in flight and its setup command, and stores the run as cancelled", async () => {
   const s = await setup();
   try {
-    const run = runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: ["sleep 30"] })]), []);
-    for (let i = 0; i < 100 && !activeRuns().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const started = Date.now();
+    const run = runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: ["touch started && sleep 30"] })]), []);
+    const started = async () => (await readdir(s.work)).some((dir) => existsSync(join(s.work, dir, "repo", "started")));
+    for (let i = 0; i < 500 && !(await started()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(await started(), "setup is running");
+    const cancelled = Date.now();
     assert.equal(cancelRun(activeRuns()[0]!), true);
     const outcome = await run;
-    assert.ok(Date.now() - started < 5000, "the sleep was killed");
+    assert.ok(Date.now() - cancelled < 5000, "the sleep was killed");
     assert.equal(outcome.status, "cancelled");
     assert.deepEqual(outcome.trials.map((trial) => trial.status), ["cancelled"]);
     assert.deepEqual(activeRuns(), []);
@@ -140,7 +141,7 @@ test("cancelling aborts the trial in flight and its setup command, and stores th
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("the agent's bash and the checks run confined: no writes outside the clone or to its .git, no home secrets, credentials or network unless allowed", async () => {
+test("setup, the agent's bash and the checks run sandboxed: no writes outside the clone or to its .git, no home secrets, credentials or host loopback; network for setup and for checks only when allowed", async () => {
   const s = await setup();
   const server = createServer((socket) => socket.end("hello")).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -149,42 +150,45 @@ test("the agent's bash and the checks run confined: no writes outside the clone 
   await mkdir(join(s.root, "home", ".ssh"), { recursive: true });
   await writeFile(key, "PRIVATE KEY");
   process.env.FAKE_API_KEY = "sk-secret";
-  const connect = `node -e 'require("net").connect(${port}, "127.0.0.1").on("data", () => process.exit(0)).on("error", () => process.exit(7))'`;
+  const connect = `node -e 'require("net").connect(${port}, "127.0.0.1").on("data", () => process.exit(0)).on("error", () => process.exit(7)); setTimeout(() => process.exit(8), 3000)'`;
+  const fetch = "curl -sSf -o /dev/null --max-time 15 https://registry.npmjs.org/-/ping";
+  const setupCommands = [`test ! -e ${key} && test -z "$FAKE_API_KEY" && ${fetch} && echo dep > dep.txt`];
   try {
-    const attempts = [`echo x > ${outside}`, `cat ${key}`, 'echo "key=$FAKE_API_KEY"', "git config core.fsmonitor 'touch /tmp/pwned'", connect, "node -e 'require(\"fs\").writeFileSync(\"out.txt\", \"x\")' && git status --short"];
+    const attempts = [`echo x > ${outside}`, `cat ${key}`, 'echo "key=$FAKE_API_KEY"', "git config core.fsmonitor 'touch /tmp/pwned'", connect, "node -e 'require(\"fs\").writeFileSync(\"out.txt\", \"x\")' && git status --short", fetch];
     s.faux.setResponses([
       fauxAssistantMessage(attempts.map((command) => fauxToolCall("bash", { command })), { stopReason: "toolUse" }),
       (context: any) => {
         const results = context.messages.filter((m: any) => m.role === "toolResult");
-        assert.deepEqual(results.map((m: any) => m.isError), [true, true, false, true, true, false], JSON.stringify(results.map((m: any) => m.content)));
+        assert.deepEqual(results.map((m: any) => m.isError), [true, true, false, true, true, false, true], JSON.stringify(results.map((m: any) => m.content)));
         const text = JSON.stringify(results.map((m: any) => m.content));
         assert.doesNotMatch(text, /PRIVATE KEY|sk-secret/);
         assert.match(text, /\?\? out\.txt/);
         return fauxAssistantMessage("done");
       },
     ]);
-    const checks = ["test -f out.txt && git status --short", `echo x > ${outside}`, `cat ${key}`, 'test -z "$FAKE_API_KEY"', connect];
-    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { tools: ["bash"], checks })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
-    assert.deepEqual(outcome.trials[0]!.checks.map((check) => check.code === 0), [true, false, false, true, false], JSON.stringify(outcome.trials[0]!.checks));
+    const checks = ["test -f out.txt && test -f dep.txt && git status --short", `echo x > ${outside}`, `cat ${key}`, 'test -z "$FAKE_API_KEY"', connect, fetch];
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { tools: ["bash"], setup: setupCommands, checks })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.equal(outcome.trials[0]!.status, "failed", outcome.trials[0]!.error);
+    assert.deepEqual(outcome.trials[0]!.checks.map((check) => check.code === 0), [true, false, false, true, false, false], JSON.stringify(outcome.trials[0]!.checks));
     assert.equal(existsSync(outside), false);
     s.faux.setResponses([fauxAssistantMessage("nothing")]);
-    const allowed = await runBenchmark(s.deps, suite([task(s.repo, s.first, { tools: ["read"], checks: [connect], network: true })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
-    assert.equal(allowed.trials[0]!.status, "passed", "a task with network: true lets its checks connect");
+    const allowed = await runBenchmark(s.deps, suite([task(s.repo, s.first, { tools: ["read"], checks: [fetch, `! ${connect}`], network: true })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.equal(allowed.trials[0]!.status, "passed", `a task with network: true lets its checks reach public HTTPS, never the host's loopback: ${JSON.stringify(allowed.trials[0]!.checks)}`);
   } finally { server.close(); delete process.env.FAKE_API_KEY; await rm(s.root, { recursive: true, force: true }); }
 });
 
 test("where commands cannot be confined a run is refused before anything runs or is spent", async () => {
   const s = await setup();
-  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const runner = process.env.GONDOLIN_KRUN_RUNNER;
   const marker = join(s.root, "ran.txt");
-  Object.defineProperty(process, "platform", { value: "linux" });
+  process.env.GONDOLIN_KRUN_RUNNER = "/nonexistent/gondolin-krun-runner";
   try {
-    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [`touch ${marker}`] })]), []);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: [`touch ${marker}`], checks: [`touch ${marker}`] })]), []);
     assert.equal(outcome.status, "failed");
     assert.match(outcome.error!, /trials cannot run: .*refused, not run unconfined/);
     assert.equal(existsSync(marker), false);
     assert.equal(s.faux.state.callCount, 0);
-  } finally { Object.defineProperty(process, "platform", platform); await rm(s.root, { recursive: true, force: true }); }
+  } finally { if (runner === undefined) delete process.env.GONDOLIN_KRUN_RUNNER; else process.env.GONDOLIN_KRUN_RUNNER = runner; await rm(s.root, { recursive: true, force: true }); }
 });
 
 test("preflight refuses an unknown model, a missing commit and a scorer without a judge before anything is spent", async () => {

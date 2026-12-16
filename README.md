@@ -4,9 +4,9 @@ Global Pi analytics, LLM-judged scoring and isolated model benchmarks with compa
 
 ## Sandbox
 
-A trial's agent tools (bash and the file tools) and its checks run confined to the trial's clone (sandbox.ts, confine.ts). They use macOS `sandbox-exec`, with no home access, no credential environment variables, and writes limited to the clone (not its `.git`) and a per-trial scratch directory. The agent never gets network. Checks get network only when the task sets `network: true`. On any other platform, or without `/usr/bin/sandbox-exec`, a run is refused before it starts.
+A trial's commands run in Gondolin microVMs (sandbox.ts in `@minhtri2710/pi-durable-shared`): setup, the agent's bash and the checks each in a VM of its own that sees only the trial's clone (writable, its git metadata read-only) and a per-trial scratch directory, none of your home, environment or the host's loopback. Setup gets public HTTP(S) to fetch dependencies, the agent never gets network, and checks get public HTTP(S) only when the task sets `network: true`. The file tools are confined to the clone on the host. Gondolin needs macOS on Apple silicon (krun) and builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror. Where a VM cannot start, a run is refused before anything runs or is spent.
 
-A task's `setup` commands run unconfined, as you, before the agent starts, on the task's pinned commit. They trust the task's repository: do not point a task at a repository whose code you would not run yourself.
+A task's `setup` commands run before the agent starts, on the task's pinned commit, with network: they can still fetch and run whatever the repository's own scripts ask for, inside the VM. Do not point a task at a repository whose dependencies you would not install.
 
 ## Budget
 

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
@@ -6,7 +6,7 @@ import { createAgentSession, type ModelRuntime, SessionManager, SettingsManager 
 import { budgetedStream, capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, EMPTY_LOADER, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
-import { confinementProblem, runConfined } from "@minhtri2710/pi-durable-shared/sandbox";
+import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "@minhtri2710/pi-durable-shared/sandbox";
 import { confinedTool } from "@minhtri2710/pi-durable-shared/workspace-tools";
 import type { Config, Scorer, Suite, Task } from "./definitions.ts";
 import { digest, judge, type Complete } from "./judge.ts";
@@ -65,7 +65,7 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
     const found = await run("git", ["-C", task.repo, "cat-file", "-e", `${task.commit}^{commit}`], { cwd: tmpdir(), signal, timeoutMs: 30_000 }).catch((error) => ({ code: 1, output: String(error), timedOut: false }));
     if (found.code !== 0) problems.push(`task ${task.name}: ${task.repo} has no commit ${task.commit}`);
   }
-  const unconfined = confinementProblem();
+  const unconfined = await sandboxProblem();
   if (unconfined) problems.push(`trials cannot run: ${unconfined}`);
   if (problems.length) throw new Error(`The suite cannot run:\n- ${problems.join("\n- ")}`);
 }
@@ -87,7 +87,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
  * Runs every task x config x repetition of a suite, one trial at a time, then scores each trial with the suite's
  * scorers. A trial works in a fresh clone of the task's repository at the pinned commit (no remote, removed afterwards)
  * with an SDK session that loads no extensions, skills, context files or prompt templates, so only the model and
- * thinking level differ between configs. The agent's tools, setup and checks are confined to the clone (see sandbox.ts). The run stops when its spend reaches the budget, at the first response that
+ * thinking level differ between configs. Setup, the agent's bash and the checks each run in a Gondolin microVM of their own over the clone (see sandbox.ts): setup with public HTTP(S) to fetch dependencies, bash without network, the checks with it only when the task sets `network`. The run stops when its spend reaches the budget, at the first response that
  * reaches it; a trial also stops at its turn and time limits. Cancelling aborts the trial in flight and its commands.
  */
 export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Scorer[], external?: AbortSignal): Promise<RunOutcome> {
@@ -138,24 +138,24 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
   let messages: readonly unknown[] = [];
   const limitMs = suite.limits.trialMinutes * 60_000, checkMs = suite.limits.checkMinutes * 60_000;
   try {
-    const clone = join(workspace, "repo"), scratch = join(workspace, "scratch");
-    await Promise.all([mkdir(join(scratch, "home"), { recursive: true }), mkdir(join(scratch, "tmp"), { recursive: true })]);
-    const box = { work: clone, scratch, network: task.network };
-    await git(workspace, ["clone", "--quiet", "--no-local", "--no-checkout", task.repo, clone], signal);
-    await git(clone, ["checkout", "--quiet", "--detach", task.commit], signal);
-    if ((await git(clone, ["rev-parse", "HEAD"], signal)).trim() !== task.commit) throw new Error(`the clone is not at ${task.commit}`);
-    await git(clone, ["remote", "remove", "origin"], signal);
-    await git(clone, ["config", "core.hooksPath", "/dev/null"], signal);
-    for (const command of task.setup) {
-      // Setup runs before the agent exists, on the task's own commit, so it may install dependencies as the user.
-      const result = await run("/bin/sh", ["-c", command], { cwd: clone, signal, timeoutMs: checkMs });
-      if (result.code !== 0) { status = "setup_failed"; error = `setup ${command} exited ${result.code}${result.timedOut ? " (timed out)" : ""}: ${result.output.slice(-1000)}`; break; }
+    const ws = await cloneWorkspace(task.repo, task.commit, workspace, signal);
+    const clone = ws.work;
+    if (task.setup.length) {
+      // Setup runs before the agent exists, on the task's own commit, with public HTTP(S) to install dependencies.
+      const setup = new Sandbox(ws, { network: true });
+      try {
+        for (const command of task.setup) {
+          const result = await setup.run(command, { signal, timeoutMs: checkMs });
+          if (result.code !== 0) { status = "setup_failed"; error = `setup ${command} exited ${result.code}${result.timedOut ? " (timed out)" : ""}: ${result.output.slice(-1000)}`; break; }
+        }
+      } finally { await setup.close(); }
     }
     if (!status) {
       const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: "off" } as Parameters<typeof SettingsManager.inMemory>[0]);
-      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader: EMPTY_LOADER, tools: task.tools, customTools: task.tools.map((name) => confinedTool(name, clone, scratch)), sessionManager: SessionManager.inMemory(clone), settingsManager });
+      const agentBox = new Sandbox(ws, { network: false });
+      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader: EMPTY_LOADER, tools: task.tools, customTools: task.tools.map((name) => confinedTool(name, agentBox)), sessionManager: SessionManager.inMemory(clone), settingsManager });
       const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name));
-      if (extra.length) { session.dispose(); throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`); }
+      if (extra.length) { session.dispose(); await agentBox.close(); throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`); }
       const halt = (reason: TrialStatus) => { stop ??= reason; void session.abort(); };
       session.agent.streamFunction = budgetedStream(session.agent.streamFunction, () => suite.limits.maxCostUsd - spent(), (reason) => { error ??= reason; halt("budget"); });
       const onAbort = () => halt("cancelled");
@@ -179,15 +179,22 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
         unsubscribe();
         messages = [...session.messages];
         session.dispose();
+        // Ends whatever the agent left running before the checks and host git read the workspace.
+        await agentBox.close();
       }
       if (usage.totalTokens || usage.cost.total) deps.report?.(model.provider, model.id, usage);
       if (stop !== "cancelled") {
-        for (const command of task.checks) {
-          const result = await runConfined(command, box, { signal, timeoutMs: checkMs });
-          checks.push({ command, code: result.code, timedOut: result.timedOut, output: result.output.slice(-1000) });
+        if (task.checks.length) {
+          const checkBox = new Sandbox(ws, { network: task.network });
+          try {
+            for (const command of task.checks) {
+              const result = await checkBox.run(command, { signal, timeoutMs: checkMs });
+              checks.push({ command, code: result.code, timedOut: result.timedOut, output: result.output.slice(-1000) });
+            }
+          } finally { await checkBox.close(); }
         }
-        await git(clone, ["add", "-A"], signal);
-        diffStat = (await git(clone, ["diff", "--cached", "--shortstat", "HEAD"], signal)).trim() || "no changes";
+        await git(workspace, workspaceGit(ws, ["add", "-A"]), signal);
+        diffStat = (await git(workspace, workspaceGit(ws, ["diff", "--cached", "--shortstat", "HEAD"]), signal)).trim() || "no changes";
       }
       status = stop ?? (error || lastStop === "error" || lastStop === "aborted" ? "error" : !task.checks.length ? "done" : checks.every((check) => check.code === 0) ? "passed" : "failed");
     }

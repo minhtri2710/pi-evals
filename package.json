@@ -8,6 +8,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@earendil-works/gondolin": "0.14.0",
     "@minhtri2710/pi-durable-shared": "latest",
     "yaml": "2.9.0"
   },
