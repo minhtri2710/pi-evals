@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile, appendFile, unlink } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { indexSessions, sessionStats, summary, toolStats } from "./analytics.ts";
+import { formatSummary, indexSessions, sessionStats, summary, toolStats } from "./analytics.ts";
 import { withStore, withStoreAsync } from "./store.ts";
 
 const T0 = Date.parse("2026-12-01T00:00:00.000Z");
@@ -73,6 +73,36 @@ test("period and project filters, incremental reindex, and removal of a deleted 
     await unlink(file);
     assert.deepEqual(await f.index(), { files: 0, indexed: 0, removed: 1 });
     withStore(f.data, (db) => assert.equal(summary(db, {}).totals.count, 0));
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("model fallback notes count per failed model, target, switcher and hour without touching usage", async () => {
+  const f = await fixture();
+  try {
+    const fallback = (id: string, minute: number, worker: string, from: string, to?: string) => ({ type: "custom_message", id, parentId: "c1", timestamp: at(minute), customType: "pi-model-fallback", content: "[model fallback] ...", display: false, details: { sessionId: "s1", worker, from, reason: "429", ...(to ? { to } : { tried: [from] }) } });
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(header("s1", "/work/a"), ...base,
+      fallback("f1", 6, "main session", "x/astra", "x/opus"),
+      fallback("f2", 7, "teamwork task 1 (coder) of wf", "x/astra", "x/opus"),
+      fallback("f3", 65, "swarm worker w", "x/astra"),
+      fallback("f4", 66, "orchestrator executor of plan", "x/neon", "x/astra"),
+      { type: "custom_message", id: "f5", parentId: "c1", timestamp: at(67), customType: "pi-model-fallback", content: "", display: false, details: {} }));
+    await f.index();
+    withStore(f.data, (db) => {
+      const s = summary(db, {});
+      assert.equal(s.totals.count, 3, "fallback facts are not usage");
+      assert.equal(s.totals.cost.toFixed(2), "0.85");
+      assert.deepEqual(s.fallbacks, {
+        total: 4,
+        byModel: [{ from: "x/astra", target: "x/opus", count: 2 }, { from: "x/astra", target: null, count: 1 }, { from: "x/neon", target: "x/astra", count: 1 }],
+        bySwitcher: [{ name: "main session", count: 1 }, { name: "orchestrator", count: 1 }, { name: "swarm", count: 1 }, { name: "teamwork", count: 1 }],
+        hours: [{ hour: "2026-12-01 01:00", count: 2 }, { hour: "2026-12-01 00:00", count: 2 }],
+      });
+      const text = formatSummary(s, "all");
+      assert.match(text, /x\/astra +3 +-> x\/opus 2, none left 1/);
+      assert.match(text, /x\/neon +1 +-> x\/astra 1/);
+      assert.equal(summary(db, { sinceMs: T0 + 2 * 3600_000 }).fallbacks.total, 0);
+      assert.match(formatSummary(summary(db, { sinceMs: T0 + 2 * 3600_000 }), "later"), /Model fallbacks: none in this period\./);
+    });
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 

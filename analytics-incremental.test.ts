@@ -17,13 +17,14 @@ function entries(n: number) {
     out.push({ type: "message", id: "a" + i, parentId: parent, timestamp: at(4 * i + 1), message: { role: "assistant", provider: "p", model: "m" + (i % 3), usage, stopReason: "toolUse", content: [{ type: "toolCall", id: "c" + i, name: "bash" }, { type: "toolCall", id: "d" + i, name: i % 2 ? "skill_search" : "read" }] } });
     out.push({ type: "custom", customType: "pi-evals:tools", id: "k" + i, parentId: "a" + i, timestamp: at(4 * i + 2), data: { records: [{ id: "c" + i, source: "builtin", exit: i % 4 }] } });
     out.push({ type: "message", id: "r" + i, parentId: "k" + i, timestamp: at(4 * i + 3), message: { role: "toolResult", toolCallId: "c" + i, toolName: "bash", isError: false, details: { exitCode: i % 4 } } });
+    if (i % 3 === 1) out.push({ type: "custom_message", id: "f" + i, parentId: "r" + i + "b", timestamp: at(4 * i + 4), customType: "pi-model-fallback", content: "", display: false, details: { sessionId: "s", worker: i % 2 ? "main session" : "swarm worker w", from: "p/m" + (i % 3), ...(i % 4 ? { to: "p/m0" } : {}), reason: "429" } });
     out.push({ type: "message", id: "r" + i + "b", parentId: "r" + i, timestamp: at(4 * i + 4), message: { role: "toolResult", toolCallId: "d" + i, toolName: i % 2 ? "skill_search" : "read", isError: i % 7 === 0, details: { skillReads: [{ name: "alpha", reference: "references/x.md" }] }, usage } });
   }
   return out;
 }
 
 async function rows(data: string) {
-  return withStoreAsync(data, async (db) => db.prepare("SELECT path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference FROM facts ORDER BY path, key, kind").all().map((row) => ({ ...row })));
+  return withStoreAsync(data, async (db) => db.prepare("SELECT path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference, target FROM facts ORDER BY path, key, kind").all().map((row) => ({ ...row })));
 }
 
 test("a session file indexed while it grows, is cut mid line, rewritten or truncated gives the facts of a whole parse", async (t) => {

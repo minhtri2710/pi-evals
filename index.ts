@@ -50,7 +50,7 @@ async function approve(ctx: ExtensionContext, title: string, body: string) {
 }
 
 const ReadSchema = Type.Object({
-  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("skills"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
+  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("skills"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
   group: Type.Optional(Type.Union([Type.Literal("tool"), Type.Literal("model"), Type.Literal("extension"), Type.Literal("worker")], { description: "tools: further split by provider/model, extension or worker host" })),
   period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
   project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),

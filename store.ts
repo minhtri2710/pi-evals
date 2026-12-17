@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (path TEXT PRIMARY KEY, id TEXT, cwd TEXT, created INTEGER, size INTEGER NOT NULL, mtime INTEGER NOT NULL, workers TEXT NOT NULL, resume TEXT);
-CREATE TABLE IF NOT EXISTS facts (path TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE, key TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT, provider TEXT, model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, cost REAL, tool TEXT, error INTEGER, layer TEXT, outcome TEXT, duration REAL, worker TEXT, skill TEXT, reference TEXT);
+CREATE TABLE IF NOT EXISTS facts (path TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE, key TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT, provider TEXT, model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, cost REAL, tool TEXT, error INTEGER, layer TEXT, outcome TEXT, duration REAL, worker TEXT, skill TEXT, reference TEXT, target TEXT);
 CREATE INDEX IF NOT EXISTS facts_path ON facts(path);
 CREATE INDEX IF NOT EXISTS facts_key ON facts(key);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, suite TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, ended INTEGER, pid INTEGER NOT NULL, spec TEXT NOT NULL, error TEXT);
@@ -23,11 +23,11 @@ function open(dir: string) {
   const db = new DatabaseSync(join(dir, "evals.sqlite"));
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 2) transaction(db, () => {
+    if (db.prepare("PRAGMA user_version").get()?.user_version !== 3) transaction(db, () => {
       // Only the disposable JSONL index changes. Run records and scores are independent.
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2) throw new Error("Unknown evals database schema");
-      if (version !== 2) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions; PRAGMA user_version=2");
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error("Unknown evals database schema");
+      if (version !== 3) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions; PRAGMA user_version=3");
       db.exec(SCHEMA);
     });
     return db;

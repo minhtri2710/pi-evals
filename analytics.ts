@@ -12,7 +12,7 @@ type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?:
  * text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
  * entries with their identity, so a fact two session files share is counted once.
  */
-export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean; layer?: "direct" | "nested"; outcome?: Outcome; duration?: number; worker?: string; skill?: string; reference?: string };
+export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill" | "fallback"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean; layer?: "direct" | "nested"; outcome?: Outcome; duration?: number; worker?: string; skill?: string; reference?: string; target?: string };
 
 /** The facts of one parsed session entry. Usage follows Pi's own totals: assistant messages, usage entries, tool-result usage and summary usage. */
 function factsOf(entry: any, observe: ReturnType<typeof toolEvidence>): Fact[] {
@@ -31,6 +31,11 @@ function factsOf(entry: any, observe: ReturnType<typeof toolEvidence>): Fact[] {
   }
   if (entry.type === "usage" && entry.usage) return [{ key, at, kind: "usage", source: String(entry.kind ?? "usage"), provider: entry.provider, model: entry.model, usage: entry.usage }];
   if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) return [{ key, at, kind: "summary", source: entry.type, usage: entry.usage }];
+  // pi-utils' hidden note of a model fallback: the failed model, the one the work continued on (none: no model was left), and who switched.
+  if (entry.type === "custom_message" && entry.customType === "pi-model-fallback") {
+    const { from, to, worker } = entry.details ?? {};
+    if (typeof from === "string" && from && typeof worker === "string" && worker) return [{ key, at, kind: "fallback", model: from, worker, ...(typeof to === "string" && to ? { target: to } : {}) }];
+  }
   return [];
 }
 
@@ -126,7 +131,7 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
   for (const path of known.keys()) if (!present.has(path)) { db.prepare("DELETE FROM sessions WHERE path = ?").run(path); removed++; }
   const load = db.prepare("SELECT rowid, key, at, kind, layer, outcome, worker, tool, provider, model FROM facts WHERE path = ? AND key = ? LIMIT 2");
   const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
-  const insert = db.prepare("INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const insert = db.prepare("INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   let indexed = 0, done = 0;
   for (const path of files) {
     signal?.throwIfAborted();
@@ -140,7 +145,7 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
     const insertAll = (facts: Fact[]) => {
       for (const fact of facts) {
         const usage = fact.usage;
-        insert.run(path, fact.key, fact.at, fact.kind, fact.source ?? null, fact.provider ?? null, fact.model ?? null, num(usage?.input), num(usage?.output), num(usage?.cacheRead), num(usage?.cacheWrite), usage ? Number(usage.cost?.total) || 0 : null, fact.tool ?? null, fact.error === undefined ? null : fact.error ? 1 : 0, fact.layer ?? null, fact.outcome ?? null, fact.duration ?? null, fact.worker ?? null, fact.skill ?? null, fact.reference ?? null);
+        insert.run(path, fact.key, fact.at, fact.kind, fact.source ?? null, fact.provider ?? null, fact.model ?? null, num(usage?.input), num(usage?.output), num(usage?.cacheRead), num(usage?.cacheWrite), usage ? Number(usage.cost?.total) || 0 : null, fact.tool ?? null, fact.error === undefined ? null : fact.error ? 1 : 0, fact.layer ?? null, fact.outcome ?? null, fact.duration ?? null, fact.worker ?? null, fact.skill ?? null, fact.reference ?? null, fact.target ?? null);
       }
     };
     const saved = row?.resume && sameWorkers ? JSON.parse(row.resume) as Resume : undefined;
@@ -186,12 +191,14 @@ function scoped(filter: Filter) {
 }
 
 export type UsageRow = { name: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; count: number };
-export type Summary = { sessions: number; projects: number; totals: UsageRow; byModel: UsageRow[]; bySource: UsageRow[]; tools: { calls: number; errors: number }; nested: { calls: number; errors: number }; assistantErrors: number };
+export type Summary = { sessions: number; projects: number; totals: UsageRow; byModel: UsageRow[]; bySource: UsageRow[]; tools: { calls: number; errors: number }; nested: { calls: number; errors: number }; assistantErrors: number; fallbacks: Fallbacks };
+/** Model fallbacks: each failed model with where its work went (target null: no model was left), who switched (the label's first word, or main session), and the busiest UTC hours. */
+export type Fallbacks = { total: number; byModel: { from: string; target: string | null; count: number }[]; bySwitcher: { name: string; count: number }[]; hours: { hour: string; count: number }[] };
 const USAGE_COLUMNS = "COALESCE(SUM(f.input),0) AS input, COALESCE(SUM(f.output),0) AS output, COALESCE(SUM(f.cache_read),0) AS cacheRead, COALESCE(SUM(f.cache_write),0) AS cacheWrite, COALESCE(SUM(f.cost),0) AS cost, COUNT(*) AS count";
 
 export function summary(db: DatabaseSync, filter: Filter): Summary {
   const { sql, params } = scoped(filter);
-  const usage = `${sql} AND f.kind NOT IN ('tool','skill')`;
+  const usage = `${sql} AND f.kind IN ('assistant','usage','tool_usage','summary')`;
   const totals = db.prepare(`SELECT 'all' AS name, ${USAGE_COLUMNS} ${usage}`).get(...params) as UsageRow;
   const byModel = db.prepare(`SELECT COALESCE(f.provider || '/' || f.model, '(unattributed)') AS name, ${USAGE_COLUMNS} ${usage} GROUP BY name ORDER BY cost DESC, input + output DESC`).all(...params) as UsageRow[];
   const bySource = db.prepare(`SELECT f.source AS name, ${USAGE_COLUMNS} ${usage} GROUP BY name ORDER BY cost DESC, input + output DESC`).all(...params) as UsageRow[];
@@ -202,7 +209,27 @@ export function summary(db: DatabaseSync, filter: Filter): Summary {
     return { calls: Number(row?.calls ?? 0), errors: Number(row?.errors ?? 0) };
   };
   const assistantErrors = (db.prepare(`SELECT COALESCE(SUM(f.error),0) AS n ${sql} AND f.kind = 'assistant'`).get(...params) as { n: number }).n;
-  return { ...scope, totals: { ...totals }, byModel: byModel.map((row) => ({ ...row })), bySource: bySource.map((row) => ({ ...row })), tools: layer("direct"), nested: layer("nested"), assistantErrors };
+  const fallback = `${sql} AND f.kind = 'fallback'`;
+  const fallbacks: Fallbacks = {
+    total: Number((db.prepare(`SELECT COUNT(*) AS n ${fallback}`).get(...params) as { n: number }).n),
+    byModel: db.prepare(`SELECT f.model AS "from", f.target AS target, COUNT(*) AS count ${fallback} GROUP BY f.model, f.target ORDER BY f.model, count DESC, f.target`).all(...params).map((row) => ({ ...row })) as Fallbacks["byModel"],
+    bySwitcher: db.prepare(`SELECT CASE WHEN f.worker = 'main session' THEN f.worker ELSE substr(f.worker, 1, instr(f.worker || ' ', ' ') - 1) END AS name, COUNT(*) AS count ${fallback} GROUP BY name ORDER BY count DESC, name`).all(...params).map((row) => ({ ...row })) as Fallbacks["bySwitcher"],
+    hours: db.prepare(`SELECT strftime('%Y-%m-%d %H:00', f.at / 1000, 'unixepoch') AS hour, COUNT(*) AS count ${fallback} GROUP BY hour ORDER BY count DESC, hour DESC LIMIT 5`).all(...params).map((row) => ({ ...row })) as Fallbacks["hours"],
+  };
+  return { ...scope, totals: { ...totals }, byModel: byModel.map((row) => ({ ...row })), bySource: bySource.map((row) => ({ ...row })), tools: layer("direct"), nested: layer("nested"), assistantErrors, fallbacks };
+}
+
+function formatFallbacks(f: Fallbacks) {
+  if (!f.total) return ["Model fallbacks: none in this period."];
+  const models = new Map<string, Fallbacks["byModel"]>();
+  for (const row of f.byModel) models.set(row.from, [...models.get(row.from) ?? [], row]);
+  const failed = [...models].map(([from, rows]) => ({ from, rows, count: rows.reduce((sum, row) => sum + row.count, 0) })).sort((a, b) => b.count - a.count || a.from.localeCompare(b.from));
+  return [
+    `Model fallbacks: ${f.total} (failed model -> where its work continued; none left = no other model of its levels)`,
+    ...failed.map(({ from, rows, count }) => `  ${from.padEnd(40)} ${String(count).padStart(5)}  -> ${rows.map((row) => `${row.target ?? "none left"} ${row.count}`).join(", ")}`),
+    `  By switcher: ${f.bySwitcher.map((row) => `${row.name} ${row.count}`).join(" · ")}`,
+    `  Busiest hours (UTC): ${f.hours.map((row) => `${row.hour} ${row.count}`).join(" · ")}`,
+  ];
 }
 
 export type Group = "tool" | "model" | "extension" | "worker";
@@ -277,6 +304,7 @@ export function formatSummary(s: Summary, label: string) {
     `Direct ${s.tools.calls} calls · ${s.tools.errors} errors · Nested ${s.nested.calls} calls · ${s.nested.errors} errors · Assistant ${s.assistantErrors} errors`,
     "", "By model:", ...s.byModel.map(usageLine),
     "", "By source (main = the session's own turns; others are appendUsage kinds, tool:<name> tool-reported usage, summaries):", ...s.bySource.map(usageLine),
+    "", ...formatFallbacks(s.fallbacks),
     "", "Cost is Pi's catalog estimate; subscription providers and models without prices show $0.",
   ].join("\n");
 }
