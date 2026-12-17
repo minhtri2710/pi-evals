@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import extension, { evalsDir, periodFilter, storedSession } from "./index.ts";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
 
 const NOW = Date.parse("2026-12-14T00:00:00Z");
@@ -42,6 +43,46 @@ test("all five tools share the deferred eval namespace; read-only ones say so", 
     assert.equal(e.tools.eval_read.annotations.readOnlyHint, true);
     assert.equal(e.tools.eval_compare.annotations.readOnlyHint, true);
     assert.equal(evalsDir(), join(e.agentDir, "evals"), "data lives under the agent dir");
+  } finally { await e.done(); }
+});
+
+test("dashboard command scopes the snapshot and navigates layer, latency and skill detail at terminal widths", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const sessions = join(e.agentDir, "sessions"), timestamp = "2026-12-02T00:00:00Z";
+    await mkdir(sessions);
+    const entries = [
+      { type: "session", id: "s", cwd: "/Work/測試 project", timestamp },
+      { type: "message", id: "a", timestamp, message: { role: "assistant", provider: "p", model: "m", content: [{ type: "toolCall", id: "c", name: "codemode" }], usage: { input: 10 } } },
+      { type: "message", id: "b", timestamp, message: { role: "toolResult", toolCallId: "c", toolName: "codemode", isError: false, details: { calls: [{ id: "c/1", name: "read", status: "error", durationMs: 23 }] } } },
+      { type: "custom_message", id: "d", timestamp, customType: "skill-autoload", details: { skill: "testing" } },
+    ];
+    await writeFile(join(sessions, "demo.jsonl"), entries.map(x => JSON.stringify(x)).join("\n") + "\n");
+    e.ctx.mode = "tui";
+    const notices: string[] = [];
+    e.ctx.ui.notify = (msg: string) => notices.push(msg);
+    let screen: any, closed = false;
+    e.ctx.ui.custom = (factory: Function) => {
+      screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, s: string) => s }, { matches: (d: string, key: string) => key === "tui.select." + d }, () => { closed = true; });
+    };
+    const show = () => screen.render(100).join("\n");
+    await e.commands.evals.handler("dashboard all 測試 project", e.ctx);
+    assert.deepEqual(notices, []);
+    assert.match(show(), /p\/m/);
+    const tab = () => screen.handleInput("\t");
+    tab(); tab();
+    assert.match(show(), /nested · read/);
+    assert.match(show(), /23\/23 ms/);
+    screen.handleInput("down");
+    assert.match(show(), /direct · codemode · 1 ok/);
+    for (const width of [1, 12, 36, 79, 120]) assert.ok(screen.render(width).every((line: string) => visibleWidth(line) <= width));
+    tab(); tab(); tab(); tab();
+    assert.match(show(), /testing · autoload/);
+    screen.handleInput("cancel");
+    assert.equal(closed, true);
+    await e.commands.evals.handler("dashboard all unmatched", e.ctx);
+    assert.match(show(), /0 sessions/);
+    assert.doesNotMatch(show(), /p\/m/);
   } finally { await e.done(); }
 });
 

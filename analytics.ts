@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import type { DatabaseSync } from "node:sqlite";
+import { toolEvidence, workerFacts, workerPaths, type EvidenceState, type Outcome } from "./evidence.ts";
 import { transaction } from "./store.ts";
 
 type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
@@ -11,20 +12,20 @@ type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?:
  * text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
  * entries with their identity, so a fact two session files share is counted once.
  */
-export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean };
+export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean; layer?: "direct" | "nested"; outcome?: Outcome; duration?: number; worker?: string; skill?: string; reference?: string };
 
 /** The facts of one parsed session entry. Usage follows Pi's own totals: assistant messages, usage entries, tool-result usage and summary usage. */
-export function factsOf(entry: any): Fact[] {
+function factsOf(entry: any, observe: ReturnType<typeof toolEvidence>): Fact[] {
   if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || typeof entry.type !== "string") return [];
   const at = Date.parse(entry.timestamp);
   if (!Number.isFinite(at)) return [];
   const key = `${entry.id}|${entry.timestamp}|${entry.type}`;
+  observe(entry, key, at);
   if (entry.type === "message") {
     const message = entry.message;
     if (message?.role === "assistant" && message.usage) return [{ key, at, kind: "assistant", source: "main", provider: message.provider, model: message.responseModel ?? message.model, usage: message.usage, error: message.stopReason === "error" }];
     if (message?.role === "toolResult") {
-      const tool: Fact = { key, at, kind: "tool", tool: String(message.toolName ?? "?"), error: message.isError === true };
-      return message.usage ? [tool, { key: `${key}|usage`, at, kind: "tool_usage", source: `tool:${tool.tool}`, usage: message.usage }] : [tool];
+      return message.usage ? [{ key: `${key}|usage`, at, kind: "tool_usage", source: `tool:${message.toolName}`, usage: message.usage }] : [];
     }
     return [];
   }
@@ -34,8 +35,8 @@ export function factsOf(entry: any): Fact[] {
 }
 
 /** Every *.jsonl file under `root`, without following symlinks. */
-async function sessionFiles(root: string): Promise<string[]> {
-  const out: string[] = [];
+async function sessionFiles(root: string) {
+  const out: string[] = [], stores = new Map<string, string>();
   const walk = async (dir: string) => {
     let items;
     try { items = await readdir(dir, { withFileTypes: true }); } catch (error: any) { if (error.code === "ENOENT") return; throw error; }
@@ -43,41 +44,89 @@ async function sessionFiles(root: string): Promise<string[]> {
       const path = join(dir, item.name);
       if (item.isDirectory()) await walk(path);
       else if (item.isFile() && item.name.endsWith(".jsonl")) out.push(path);
+      else if (item.isFile() && /^pi-(orchestrator|teamwork|swarm|workflow)-[0-9a-f]{24}\.sqlite(-wal)?$/.test(item.name)) {
+        const stat = await lstat(path).catch(() => undefined);
+        if (stat?.isFile()) stores.set(path, stat.size + ":" + stat.mtimeMs);
+      }
     }
   };
   await walk(root);
-  return out.sort();
+  return { files: out.sort(), stores };
 }
 
-async function parseSession(path: string, signal?: AbortSignal) {
+/** Where a parse of a file stopped: after its last newline, the hash of the bytes before, and the open tool evidence there. */
+type Resume = { offset: number; hash: string; evidence: EvidenceState };
+type StoredFact = Fact & { rowid: number };
+
+/**
+ * The facts of a session file. With `from`, only what follows its offset is parsed, and only if the bytes before it hash
+ * the same: otherwise undefined. Lines end at \n, \r\n or \r, as readline splits them. The returned resume is null when
+ * the file ends without a newline, whose last line may still grow, or before its first line.
+ */
+async function parseSession(path: string, signal?: AbortSignal, from?: { resume: Resume; fact: (key: string) => StoredFact }) {
   let header: { id?: string; cwd?: string; created?: number } = {};
   const facts: Fact[] = [];
-  const lines = createInterface({ input: createReadStream(path, { encoding: "utf8", signal }), crlfDelay: Infinity });
-  let first = true;
-  for await (const line of lines) {
-    if (!line) continue;
-    let entry: any;
-    try { entry = JSON.parse(line); } catch { first = false; continue; }
-    if (first && entry?.type === "session") header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(entry.timestamp) || undefined };
-    else facts.push(...factsOf(entry));
-    first = false;
+  const observe = toolEvidence(facts, undefined, from && { state: from.resume.evidence, fact: from.fact });
+  const skip = from?.resume.offset ?? 0, hash = createHash("sha256");
+  let first = !from, read = 0, checked = !from, pending: Buffer[] = [];
+  const line = (text: string) => {
+    for (const part of (text.endsWith("\r") ? text.slice(0, -1) : text).split("\r")) {
+      if (!part) continue;
+      let entry: any;
+      try { entry = JSON.parse(part); } catch { first = false; continue; }
+      if (first && entry?.type === "session") header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(entry.timestamp) || undefined };
+      else facts.push(...factsOf(entry, observe));
+      first = false;
+    }
+  };
+  for await (const chunk of createReadStream(path, { signal })) {
+    signal?.throwIfAborted();
+    let buf = chunk as Buffer;
+    if (!checked) {
+      const prefix = buf.subarray(0, skip - read);
+      hash.update(prefix);
+      read += prefix.length;
+      buf = buf.subarray(prefix.length);
+      if (read < skip) continue;
+      if (hash.copy().digest("hex") !== from!.resume.hash) return undefined;
+      checked = true;
+    }
+    let start = 0, end: number;
+    while ((end = buf.indexOf(10, start)) >= 0) {
+      const bytes = pending.length ? Buffer.concat([...pending, buf.subarray(start, end + 1)]) : buf.subarray(start, end + 1);
+      pending = [];
+      hash.update(bytes);
+      read += bytes.length;
+      line(bytes.toString("utf8", 0, bytes.length - 1));
+      start = end + 1;
+    }
+    if (start < buf.length) pending.push(buf.subarray(start));
   }
-  return { header, facts };
+  if (!checked) return undefined;
+  if (pending.length) line(Buffer.concat(pending).toString("utf8"));
+  const resume: Resume | null = pending.length || first ? null : { offset: read, hash: hash.digest("hex"), evidence: observe.save() };
+  return { header, facts, touched: observe.touched() as StoredFact[], resume };
 }
 
 export type IndexResult = { files: number; indexed: number; removed: number };
+/** Another pass changed the file's row while this one parsed: the next pass sees it as it is now. */
+class Raced extends Error {}
+
 /**
- * Brings the index up to date with the session files under `root`: a file whose size and mtime are unchanged is skipped,
- * a changed one is parsed again whole, and the rows of a file that is gone are removed. Each file is one transaction, so
- * a cancelled or failed pass keeps what it finished and the next pass continues.
+ * Brings the index up to date with the session files under `root`: a file whose size, mtime and worker stores are unchanged
+ * is skipped; one that only grew past its last parsed line has just the new lines parsed; any other change is parsed again
+ * whole; and the rows of a file that is gone are removed. Each file is one transaction, so a cancelled or failed pass keeps
+ * what it finished and the next pass continues.
  */
 export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<IndexResult> {
-  const files = await sessionFiles(root);
-  const known = new Map((db.prepare("SELECT path, size, mtime FROM sessions").all() as { path: string; size: number; mtime: number }[]).map((row) => [row.path, row]));
+  const { files, stores } = await sessionFiles(root);
+  const known = new Map((db.prepare("SELECT path, id, size, mtime, workers, resume FROM sessions").all() as { path: string; id: string; size: number; mtime: number; workers: string; resume: string | null }[]).map((row) => [row.path, row]));
   const present = new Set(files);
   let removed = 0;
   for (const path of known.keys()) if (!present.has(path)) { db.prepare("DELETE FROM sessions WHERE path = ?").run(path); removed++; }
-  const insert = db.prepare("INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const load = db.prepare("SELECT rowid, key, at, kind, layer, outcome, worker, tool, provider, model FROM facts WHERE path = ? AND key = ? LIMIT 2");
+  const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
+  const insert = db.prepare("INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   let indexed = 0, done = 0;
   for (const path of files) {
     signal?.throwIfAborted();
@@ -85,16 +134,40 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
     done++;
     if (!stat?.isFile()) continue;
     const size = stat.size, mtime = Math.floor(stat.mtimeMs), row = known.get(path);
-    if (row && row.size === size && row.mtime === mtime) continue;
-    const { header, facts } = await parseSession(path, signal);
-    transaction(db, () => {
-      db.prepare("DELETE FROM sessions WHERE path = ?").run(path);
-      db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime) VALUES (?, ?, ?, ?, ?, ?)").run(path, header.id ?? null, header.cwd ?? null, header.created ?? null, size, mtime);
+    const workersFor = (id?: string) => id ? workerPaths(path, id, stores) : [];
+    const sameWorkers = row !== undefined && row.workers === JSON.stringify(workersFor(row.id));
+    if (row && sameWorkers && row.size === size && row.mtime === mtime) continue;
+    const insertAll = (facts: Fact[]) => {
       for (const fact of facts) {
         const usage = fact.usage;
-        insert.run(path, fact.key, fact.at, fact.kind, fact.source ?? null, fact.provider ?? null, fact.model ?? null, num(usage?.input), num(usage?.output), num(usage?.cacheRead), num(usage?.cacheWrite), usage ? Number(usage.cost?.total) || 0 : null, fact.tool ?? null, fact.error === undefined ? null : fact.error ? 1 : 0);
+        insert.run(path, fact.key, fact.at, fact.kind, fact.source ?? null, fact.provider ?? null, fact.model ?? null, num(usage?.input), num(usage?.output), num(usage?.cacheRead), num(usage?.cacheWrite), usage ? Number(usage.cost?.total) || 0 : null, fact.tool ?? null, fact.error === undefined ? null : fact.error ? 1 : 0, fact.layer ?? null, fact.outcome ?? null, fact.duration ?? null, fact.worker ?? null, fact.skill ?? null, fact.reference ?? null);
       }
-    });
+    };
+    const saved = row?.resume && sameWorkers ? JSON.parse(row.resume) as Resume : undefined;
+    const tail = saved && size >= saved.offset ? await parseSession(path, signal, { resume: saved, fact: (key) => {
+      const [found, twice] = load.all(path, key) as unknown as StoredFact[];
+      // Gone (another pass rewrote the file's rows) or ambiguous (a duplicated entry): the whole file is parsed again.
+      if (!found || twice) throw new Raced();
+      return { ...found, outcome: found.outcome ?? undefined, worker: found.worker ?? undefined, provider: found.provider ?? undefined, model: found.model ?? undefined, tool: found.tool ?? undefined } as StoredFact;
+    } }).catch((error) => { if (error instanceof Raced) return undefined; throw error; }) : undefined;
+    try {
+      if (tail) transaction(db, () => {
+        const moved = db.prepare("UPDATE sessions SET size = ?, mtime = ?, resume = ? WHERE path = ? AND resume = ?").run(size, mtime, tail.resume && JSON.stringify(tail.resume), path, row!.resume);
+        if (moved.changes !== 1) throw new Raced();
+        for (const fact of tail.touched) update.run(fact.source ?? null, fact.outcome ?? null, fact.error ? 1 : 0, fact.duration ?? null, fact.tool ?? null, fact.rowid);
+        insertAll(tail.facts);
+      });
+      else {
+        const { header, facts, resume } = (await parseSession(path, signal))!;
+        const workers = workersFor(header.id);
+        for (const { file, worker } of workers) workerFacts(file, worker, facts, signal);
+        transaction(db, () => {
+          db.prepare("DELETE FROM sessions WHERE path = ?").run(path);
+          db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime, workers, resume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(path, header.id ?? null, header.cwd ?? null, header.created ?? null, size, mtime, JSON.stringify(workers), resume && JSON.stringify(resume));
+          insertAll(facts);
+        });
+      }
+    } catch (error) { if (error instanceof Raced) continue; throw error; }
     indexed++;
     if (indexed % 10 === 0) onProgress?.(done, files.length);
   }
@@ -104,7 +177,7 @@ const num = (value: unknown) => typeof value === "number" && Number.isFinite(val
 
 export type Filter = { sinceMs?: number; project?: string };
 /** The facts in the filter, each identity once: the copy in the earliest-created session (the original of its forks) stands for all. */
-const OWNED = "f.rowid IN (SELECT id FROM (SELECT f2.rowid AS id, ROW_NUMBER() OVER (PARTITION BY f2.key ORDER BY s2.created IS NULL, s2.created, s2.path) AS n FROM facts f2 JOIN sessions s2 ON s2.path = f2.path) WHERE n = 1)";
+const OWNED = "f.rowid IN (SELECT id FROM (SELECT f2.rowid AS id, ROW_NUMBER() OVER (PARTITION BY f2.key ORDER BY f2.outcome = 'missing', s2.created IS NULL, s2.created, s2.path) AS n FROM facts f2 JOIN sessions s2 ON s2.path = f2.path) WHERE n = 1)";
 function scoped(filter: Filter) {
   const where = [OWNED], params: (string | number)[] = [];
   if (filter.sinceMs !== undefined) { where.push("f.at >= ?"); params.push(filter.sinceMs); }
@@ -113,32 +186,81 @@ function scoped(filter: Filter) {
 }
 
 export type UsageRow = { name: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; count: number };
-export type Summary = { sessions: number; projects: number; totals: UsageRow; byModel: UsageRow[]; bySource: UsageRow[]; tools: { calls: number; errors: number }; assistantErrors: number };
+export type Summary = { sessions: number; projects: number; totals: UsageRow; byModel: UsageRow[]; bySource: UsageRow[]; tools: { calls: number; errors: number }; nested: { calls: number; errors: number }; assistantErrors: number };
 const USAGE_COLUMNS = "COALESCE(SUM(f.input),0) AS input, COALESCE(SUM(f.output),0) AS output, COALESCE(SUM(f.cache_read),0) AS cacheRead, COALESCE(SUM(f.cache_write),0) AS cacheWrite, COALESCE(SUM(f.cost),0) AS cost, COUNT(*) AS count";
 
 export function summary(db: DatabaseSync, filter: Filter): Summary {
   const { sql, params } = scoped(filter);
-  const usage = `${sql} AND f.kind != 'tool'`;
+  const usage = `${sql} AND f.kind NOT IN ('tool','skill')`;
   const totals = db.prepare(`SELECT 'all' AS name, ${USAGE_COLUMNS} ${usage}`).get(...params) as UsageRow;
   const byModel = db.prepare(`SELECT COALESCE(f.provider || '/' || f.model, '(unattributed)') AS name, ${USAGE_COLUMNS} ${usage} GROUP BY name ORDER BY cost DESC, input + output DESC`).all(...params) as UsageRow[];
   const bySource = db.prepare(`SELECT f.source AS name, ${USAGE_COLUMNS} ${usage} GROUP BY name ORDER BY cost DESC, input + output DESC`).all(...params) as UsageRow[];
   const scope = db.prepare(`SELECT COUNT(DISTINCT s.path) AS sessions, COUNT(DISTINCT s.cwd) AS projects ${sql}`).get(...params) as { sessions: number; projects: number };
-  const tools = { ...db.prepare(`SELECT COUNT(*) AS calls, COALESCE(SUM(f.error),0) AS errors ${sql} AND f.kind = 'tool'`).get(...params) } as { calls: number; errors: number };
+  const layers = db.prepare(`SELECT f.layer, COUNT(*) AS calls, COALESCE(SUM(f.error),0) AS errors ${sql} AND f.kind = 'tool' GROUP BY f.layer`).all(...params);
+  const layer = (name: string) => {
+    const row = layers.find(row => row.layer === name);
+    return { calls: Number(row?.calls ?? 0), errors: Number(row?.errors ?? 0) };
+  };
   const assistantErrors = (db.prepare(`SELECT COALESCE(SUM(f.error),0) AS n ${sql} AND f.kind = 'assistant'`).get(...params) as { n: number }).n;
-  return { ...scope, totals: { ...totals }, byModel: byModel.map((row) => ({ ...row })), bySource: bySource.map((row) => ({ ...row })), tools, assistantErrors };
+  return { ...scope, totals: { ...totals }, byModel: byModel.map((row) => ({ ...row })), bySource: bySource.map((row) => ({ ...row })), tools: layer("direct"), nested: layer("nested"), assistantErrors };
 }
 
-export type ToolRow = { tool: string; calls: number; errors: number };
-export function toolStats(db: DatabaseSync, filter: Filter): ToolRow[] {
+export type Group = "tool" | "model" | "extension" | "worker";
+export type ToolRow = { tool: string; layer: "direct" | "nested"; group: string; calls: number; errors: number; ok: number; cancelled: number; nonzero: number; missing: number; unknown: number; timed: number; p50: number | null; p95: number | null };
+const dimensions = {
+  tool: () => "",
+  model: (r: ToolSample) => (r.provider ?? "?") + "/" + (r.model ?? "?"),
+  extension: (r: ToolSample) => r.source ?? "unknown",
+  worker: (r: ToolSample) => r.worker ?? "main",
+};
+type ToolSample = Pick<ToolRow, "tool" | "layer"> & { provider: string | null; model: string | null; source: string | null; worker: string | null; outcome: Outcome; duration: number | null };
+
+/** One ordered pass supplies all requested breakdowns. Nearest rank ignores unmeasured calls. */
+export function toolReports(db: DatabaseSync, filter: Filter, groups: Group[]): ToolRow[][] {
   const { sql, params } = scoped(filter);
-  return db.prepare(`SELECT f.tool AS tool, COUNT(*) AS calls, COALESCE(SUM(f.error),0) AS errors ${sql} AND f.kind = 'tool' GROUP BY f.tool ORDER BY errors DESC, calls DESC`).all(...params).map((row) => ({ ...row })) as ToolRow[];
+  const reports = groups.map(group => {
+    if (!Object.hasOwn(dimensions, group)) throw new Error("Unknown tool grouping");
+    return { label: dimensions[group], rows: new Map<string, ToolRow & { times: number[] }>() };
+  });
+  const query = db.prepare(`SELECT f.tool, f.layer, f.provider, f.model, f.source, f.worker, f.outcome, f.duration ${sql} AND f.kind = 'tool' ORDER BY f.duration`);
+  for (const sample of query.iterate(...params)) {
+    const r = sample as ToolSample;
+    for (const { label, rows } of reports) {
+      const group = label(r), key = [r.layer, r.tool, group].join("\0");
+      let row = rows.get(key);
+      if (!row) {
+        row = { layer: r.layer, tool: r.tool, group, calls: 0, ok: 0, errors: 0, nonzero: 0, cancelled: 0, missing: 0, unknown: 0, timed: 0, p50: null, p95: null, times: [] };
+        rows.set(key, row);
+      }
+      row.calls++;
+      row[r.outcome === "error" ? "errors" : r.outcome]++;
+      if (r.duration !== null) row.times.push(r.duration);
+    }
+  }
+  return reports.map(({ rows }) => [...rows.values()].map(({ times, ...row }) => {
+    row.timed = times.length;
+    row.p50 = times[Math.ceil(row.timed / 2) - 1] ?? null;
+    row.p95 = times[Math.ceil(row.timed * 0.95) - 1] ?? null;
+    return row;
+  }).sort((a, b) => b.errors - a.errors || b.calls - a.calls || a.tool.localeCompare(b.tool) || a.layer.localeCompare(b.layer) || a.group.localeCompare(b.group)));
 }
 
-export type SessionRow = { id: string; cwd: string; path: string; last: number; cost: number; tokens: number; tools: number; errors: number };
+export function toolStats(db: DatabaseSync, filter: Filter, group: Group = "tool") {
+  return toolReports(db, filter, [group])[0];
+}
+
+export type SkillRow = { skill: string; reference: string | null; source: string; worker: string; count: number };
+export function skillStats(db: DatabaseSync, filter: Filter): SkillRow[] {
+  const { sql, params } = scoped(filter);
+  return db.prepare(`SELECT f.skill, f.reference, f.source, COALESCE(f.worker, 'main') AS worker, COUNT(*) AS count
+    ${sql} AND f.kind='skill' GROUP BY f.skill, f.reference, f.source, f.worker ORDER BY count DESC, f.skill, f.reference, f.source`).all(...params) as SkillRow[];
+}
+
+export type SessionRow = { id: string; cwd: string; path: string; last: number; cost: number; tokens: number; tools: number; errors: number; nested: number; nestedErrors: number };
 /** Sessions with activity in the filter, newest first. A forked session shows only what it added. */
 export function sessionStats(db: DatabaseSync, filter: Filter, limit: number): SessionRow[] {
   const { sql, params } = scoped(filter);
-  return db.prepare(`SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost, COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, SUM(f.kind = 'tool') AS tools, COALESCE(SUM(CASE WHEN f.kind = 'tool' THEN f.error ELSE 0 END),0) AS errors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`).all(...params, limit).map((row) => ({ ...row })) as SessionRow[];
+  return db.prepare(`SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost, COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.layer='direct' AND f.error) AS errors, COUNT(*) FILTER (WHERE f.layer='nested') AS nested, COUNT(*) FILTER (WHERE f.layer='nested' AND f.error) AS nestedErrors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`).all(...params, limit).map((row) => ({ ...row })) as SessionRow[];
 }
 
 const tokens = (row: Pick<UsageRow, "input" | "output" | "cacheRead" | "cacheWrite">) => row.input + row.output + row.cacheRead + row.cacheWrite;
@@ -152,11 +274,22 @@ export function formatSummary(s: Summary, label: string) {
   return [
     `Pi evals · ${label}`,
     `Sessions ${s.sessions} · projects ${s.projects} · tokens ${compact(tokens(s.totals))} · estimated cost ${money(s.totals.cost)}`,
-    `Tool calls ${s.tools.calls} · tool errors ${s.tools.errors} (${pct(s.tools.errors, s.tools.calls)}) · assistant errors ${s.assistantErrors}`,
+    `Direct ${s.tools.calls} calls · ${s.tools.errors} errors · Nested ${s.nested.calls} calls · ${s.nested.errors} errors · Assistant ${s.assistantErrors} errors`,
     "", "By model:", ...s.byModel.map(usageLine),
     "", "By source (main = the session's own turns; others are appendUsage kinds, tool:<name> tool-reported usage, summaries):", ...s.bySource.map(usageLine),
     "", "Cost is Pi's catalog estimate; subscription providers and models without prices show $0.",
   ].join("\n");
 }
-export const formatTools = (rows: ToolRow[]) => rows.length ? ["Tool                                     calls   errors   rate", ...rows.map((row) => `${row.tool.padEnd(40)} ${String(row.calls).padStart(6)} ${String(row.errors).padStart(8)} ${pct(row.errors, row.calls).padStart(6)}`)].join("\n") : "No tool calls in this period.";
-export const formatSessions = (rows: SessionRow[]) => rows.length ? rows.map((row) => `${new Date(row.last).toISOString().slice(0, 16)} ${row.id.slice(0, 8)} ${money(row.cost).padStart(9)} ${compact(row.tokens).padStart(7)} tok ${String(row.tools).padStart(5)} tools ${String(row.errors).padStart(4)} err  ${row.cwd}`).join("\n") : "No sessions in this period.";
+export const rate = (r: ToolRow) => pct(r.errors, r.ok + r.errors + r.nonzero);
+export const ms = (n: number | null) => n === null ? "–" : String(Math.round(n));
+export const formatTools = (rows: ToolRow[]) => rows.length ? [
+  "Layer   Tool [group] · calls / ok / error / nonzero / cancelled / missing / unknown · error rate · p50/p95 ms (timed)",
+  ...rows.map(r => [r.layer, r.tool, r.group, "·", [r.calls, r.ok, r.errors, r.nonzero, r.cancelled, r.missing, r.unknown].join("/"), "·", rate(r), "·", ms(r.p50) + "/" + ms(r.p95), "(" + r.timed + ")"].filter(Boolean).join(" ")),
+  "Rate = errors / (ok + errors + nonzero). Missing = no final result. Direct and nested overlap. Unknown origin = no receipt.",
+].join("\n") : "No tool calls in this period.";
+export const formatSkills = (rows: SkillRow[]) => [
+  "Skill evidence · loads (including pages), autoloads and explicit invocations, not proof of use. Only recorded receipts count.",
+  ...rows.map(r => [r.count, r.source, r.worker, r.skill, r.reference].filter(Boolean).join("  ")),
+  ...rows.length ? [] : ["No skill receipts in this period."],
+].join("\n");
+export const formatSessions = (rows: SessionRow[]) => rows.length ? rows.map((row) => `${new Date(row.last).toISOString().slice(0, 16)} ${row.id.slice(0, 8)} ${money(row.cost).padStart(9)} ${compact(row.tokens).padStart(7)} tok ${String(row.tools).padStart(5)} direct ${row.errors} err · ${row.nested} nested ${row.nestedErrors} err  ${row.cwd}`).join("\n") : "No sessions in this period.";

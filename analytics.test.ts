@@ -45,7 +45,7 @@ test("usage covers assistant, appendUsage, tool and summary usage; a fork's copi
       assert.deepEqual(s.bySource.map((row) => row.name).sort(), ["compaction", "main", "teamwork"]);
       assert.equal(s.bySource.find((row) => row.name === "main")!.cost.toFixed(2), "0.55");
       assert.deepEqual(s.tools, { calls: 1, errors: 1 });
-      assert.deepEqual(toolStats(db, {}), [{ tool: "bash", calls: 1, errors: 1 }]);
+      assert.deepEqual(toolStats(db, {}), [{ tool: "bash", calls: 1, errors: 1, layer: "direct", group: "", ok: 0, nonzero: 0, cancelled: 0, missing: 0, unknown: 0, timed: 0, p50: null, p95: null }]);
       const forked = sessionStats(db, { project: "/work/b" }, 10);
       assert.equal(forked.length, 1);
       assert.equal(forked[0]!.cost, 0.05, "the fork shows only what it added");

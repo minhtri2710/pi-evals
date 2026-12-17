@@ -3,7 +3,8 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { formatSessions, formatSummary, formatTools, indexSessions, sessionStats, summary, toolStats, type Filter } from "./analytics.ts";
+import { observeTools } from "./evidence.ts";
+import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
 import { runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { activeRuns, cancelRun, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
@@ -49,9 +50,10 @@ async function approve(ctx: ExtensionContext, title: string, body: string) {
 }
 
 const ReadSchema = Type.Object({
-  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source; tools: calls and errors per tool; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
-  period: Type.Optional(Type.String({ description: "summary/tools/sessions: 24h, 7d, 4w or all (default 30d)" })),
-  project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/sessions: only sessions whose cwd contains this text" })),
+  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("skills"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
+  group: Type.Optional(Type.Union([Type.Literal("tool"), Type.Literal("model"), Type.Literal("extension"), Type.Literal("worker")], { description: "tools: further split by provider/model, extension or worker host" })),
+  period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
+  project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),
   id: Type.Optional(Type.String({ maxLength: 200, description: "run: the run id; scores: a target (session:<id> or trial:<id>)" })),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIMIT, description: "sessions/runs/scores: how many rows (default 20)" })),
 });
@@ -65,6 +67,7 @@ const CompareSchema = Type.Object({ runs: Type.Array(Type.String({ maxLength: 20
 const CancelSchema = Type.Object({ id: Type.Optional(Type.String({ maxLength: 200, description: "The run to cancel; all running ones of this process when omitted" })) });
 
 export default function (pi: ExtensionAPI) {
+  observeTools(pi);
   /** Indexes new and changed session files, then answers `fn` from the index. One pass runs at a time per process. */
   let indexing: Promise<unknown> = Promise.resolve();
   async function withIndex<T>(signal: AbortSignal | undefined, fn: (db: import("node:sqlite").DatabaseSync) => T): Promise<T> {
@@ -76,11 +79,12 @@ export default function (pi: ExtensionAPI) {
   }
   const spend = (kind: string) => (provider: string, model: string, usage: any) => { try { pi.appendUsage({ kind, provider, model, usage }); } catch {} };
 
-  async function read(params: { view: string; period?: string; project?: string; id?: string; limit?: number }, signal?: AbortSignal): Promise<string> {
+  async function read(params: { view: string; group?: Group; period?: string; project?: string; id?: string; limit?: number }, signal?: AbortSignal): Promise<string> {
     const limit = params.limit ?? 20;
     switch (params.view) {
       case "summary": { const filter = periodFilter(params.period, params.project); return formatSummary(await withIndex(signal, (db) => summary(db, filter)), filter.label + (params.project ? ` · project ~ ${params.project}` : "")); }
-      case "tools": { const filter = periodFilter(params.period, params.project); return formatTools(await withIndex(signal, (db) => toolStats(db, filter))); }
+      case "tools": { const filter = periodFilter(params.period, params.project); return formatTools(await withIndex(signal, (db) => toolStats(db, filter, params.group))); }
+      case "skills": { const filter = periodFilter(params.period, params.project); return formatSkills(await withIndex(signal, (db) => skillStats(db, filter))); }
       case "sessions": { const filter = periodFilter(params.period, params.project); return formatSessions(await withIndex(signal, (db) => sessionStats(db, filter, limit))); }
       case "suites": {
         const names = await listSuites(evalsDir());
@@ -177,7 +181,7 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_read", label: "Evals Read", annotations: { readOnlyHint: true },
-    description: "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the sessions directory (numbers and names only, never message text); usage follows Pi's totals (assistant messages, appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and branch summaries), and an entry a fork copied is counted once. Views: summary, tools, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs, run (id), scores (id = session:<id> or trial:<id>).",
+    description: "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the sessions directory (numbers and names only, never message text); usage follows Pi's totals (assistant messages, appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and branch summaries), and an entry a fork copied is counted once. Views: summary, tools (group by tool/model/extension/worker), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs, run (id), scores (id = session:<id> or trial:<id>).",
     parameters: ReadSchema,
     async execute(_id, params, signal) { return text(await read(params, signal)); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_score", label: "Evals Score", annotations: { openWorldHint: true },
@@ -201,16 +205,25 @@ export default function (pi: ExtensionAPI) {
       return text(cancelled.length ? `Cancelling ${cancelled.join(", ")}.` : params.id ? `No running benchmark ${params.id} in this process.` : "No running benchmarks.");
     } });
 
-  const USAGE = "Usage: /evals [summary|tools|sessions] [period] · /evals suites|scorers|runs · /evals run <id> · /evals compare <run> [run…] · /evals benchmark <suite> · /evals score <scorer>[,<scorer>…] · /evals cancel [id]";
-  pi.registerCommand("evals", { description: "Pi analytics and evals: summary, tools, sessions, suites, scorers, runs, run, compare, benchmark, score, cancel", getArgumentCompletions: (prefix) => {
-    const values = ["summary", "tools", "sessions", "suites", "scorers", "runs", "run", "compare", "benchmark", "score", "cancel"];
+  const USAGE = "Usage: /evals dashboard [period] [project] · /evals [summary|skills|sessions] [period] · /evals tools [period] [tool|model|extension|worker] · /evals suites|scorers|runs · /evals run <id> · /evals compare <run> [run…] · /evals benchmark <suite> · /evals score <scorer>[,<scorer>…] · /evals cancel [id]";
+  pi.registerCommand("evals", { description: "Pi analytics and evals: dashboard, summary, tools, skills, sessions, suites, scorers, runs, run, compare, benchmark, score, cancel", getArgumentCompletions: (prefix) => {
+    const values = ["dashboard", "summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "compare", "benchmark", "score", "cancel"];
     const hits = values.filter((value) => value.startsWith(prefix));
     return hits.length ? hits.map((value) => ({ value, label: value })) : null;
   }, handler: async (args, ctx) => {
     const [verb = "summary", ...rest] = args.trim().split(/\s+/).filter(Boolean);
     try {
+      if (verb === "dashboard") {
+        if (ctx.mode !== "tui") throw new Error("/evals dashboard needs the interactive Pi terminal");
+        const filter = periodFilter(rest[0], rest.slice(1).join(" "));
+        const { snapshot, dashboard } = await import("./dashboard.ts");
+        const pages = await withIndex(undefined, db => snapshot(db, filter));
+        await dashboard(ctx, pages, [filter.label, filter.project].filter(Boolean).join(" · "));
+        return;
+      }
       let out: string;
-      if (verb === "summary" || verb === "tools" || verb === "sessions") out = await read({ view: verb, period: rest[0] });
+      if (verb === "tools" && rest.length <= 2) out = await read({ view: verb, period: rest[0], group: rest[1] as Group | undefined });
+      else if (verb === "summary" || verb === "skills" || verb === "sessions") out = await read({ view: verb, period: rest[0] });
       else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb });
       else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] });
       else if (verb === "compare" && rest.length) out = formatComparison(withStore(evalsDir(), (db) => compareRuns(db, rest)));
