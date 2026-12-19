@@ -1,21 +1,24 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { createAgentSession, type ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultResourceLoader, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { budgetedStream, capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, EMPTY_LOADER, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "@minhtri2710/pi-durable-shared/sandbox";
 import { confinedTool } from "@minhtri2710/pi-durable-shared/workspace-tools";
-import type { Config, Scorer, Suite, Task } from "./definitions.ts";
+import type { BenchMode, Config, Scorer, Suite, Task } from "./definitions.ts";
 import { digest, judge, type Complete } from "./judge.ts";
+import { collectSessionMetrics, computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
 import { transaction, withStore } from "./store.ts";
 
 export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "cancelled";
 export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
 export type Check = { command: string; code: number; timedOut: boolean; output: string };
-export type Trial = { id: string; task: string; config: string; rep: number; status: TrialStatus; costUsd: number; durationMs: number; checks: Check[]; error?: string };
+export type Trial = { id: string; task: string; config: string; rep: number; status: TrialStatus; costUsd: number; durationMs: number; checks: Check[]; mode?: BenchMode; metrics?: TrialMetrics; error?: string };
 export type RunOutcome = { id: string; status: RunStatus; spentUsd: number; trials: Trial[]; error?: string };
 
 export type BenchDeps = {
@@ -26,7 +29,29 @@ export type BenchDeps = {
   /** Called once per trial and per judge call with the usage it spent, by model. */
   report?: (provider: string, model: string, usage: Usage) => void;
   onProgress?: (line: string) => void;
+  /** Custom resource loader for non-solo modes (used by deterministic unit tests). */
+  loadResourceLoader?: (cwd: string, agentDir: string, config: Config, task: Task) => Promise<ResourceLoader> | ResourceLoader;
 };
+
+const modeOf = (config: Config): BenchMode => config.mode ?? "solo";
+function resolveExtensions(config: Config): string[] {
+  const mode = modeOf(config);
+  if (mode === "solo") return [];
+  if (config.extensions !== undefined) return config.extensions;
+  const rel = mode === "teamwork" ? "../pi-teamwork/index.ts" : "../pi-swarm/index.ts";
+  return [fileURLToPath(new URL(rel, import.meta.url))];
+}
+function modeInstructions(config: Config): string {
+  const mode = modeOf(config);
+  if (mode === "teamwork") return "Benchmark mode: teamwork. Delegate and verify work with teamwork tools before giving your final answer.";
+  if (mode === "swarm") return "Benchmark mode: swarm. Coordinate workers on the shared swarm board and confirm results before finishing.";
+  if (mode === "swarm_evidence") return "Benchmark mode: swarm_evidence. Require workers to post structured kind: \"evidence\" or kind: \"result\" messages with sources citing file:line, commit SHAs, or command check output before finishing.";
+  if (mode === "swarm_verified") {
+    const verifier = config.verifierModel ? ` on model ${config.verifierModel}` : "";
+    return `Benchmark mode: swarm_verified. Require kind: "evidence"/"result" board posts with sources (file:line, commit SHA, or check output), spawn a blind: true verifier worker${verifier}, integrate accepted worker branches (integrate), and run detached SHA verification (verify) before finishing.`;
+  }
+  return "";
+}
 
 /** Runs active in this process, by id; process-wide so a /reload keeps the handle that cancels them. */
 const active: Map<string, AbortController> = ((globalThis as any)[Symbol.for("pi-evals.active")] ??= new Map());
@@ -55,7 +80,16 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
     if (!(await runtime.checkAuth(model.provider, { signal }))) problems.push(`${role} model ${spec} has no credentials`);
     if (!priced(model) && !suite.limits.allowUnpriced) problems.push(`${role} model ${spec} has no catalog price, so the budget cannot be enforced (set limits.allowUnpriced: true to run it anyway)`);
   };
-  for (const config of suite.configs) await need(config.model, `config ${config.name}`);
+  for (const config of suite.configs) {
+    await need(config.model, `config ${config.name}`);
+    if (config.verifierModel) await need(config.verifierModel, `verifier of config ${config.name}`);
+    const mode = modeOf(config);
+    if (mode !== "solo") {
+      const exts = resolveExtensions(config);
+      if (!exts.length) problems.push(`config ${config.name}: mode ${mode} requires at least one extension`);
+      for (const ext of exts) if (!existsSync(ext)) problems.push(`config ${config.name}: extension ${ext} does not exist`);
+    }
+  }
   for (const scorer of scorers) {
     const spec = suite.judge ?? scorer.judge;
     if (!spec) problems.push(`scorer ${scorer.name} has no judge: set judge in the suite or the scorer`);
@@ -110,10 +144,10 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
       if (spent >= suite.limits.maxCostUsd) { status = "budget"; break; }
       progress(`trial ${index + 1}/${plan.length}: ${item.task.name} · ${item.config.name} · rep ${item.rep}`);
       const outcome = await runTrial(deps, id, suite, scorers, item.task, item.config, item.rep, signal, () => spent, (cost) => { spent += cost; });
-      trials.push(outcome);
-      progress(`${item.task.name} · ${item.config.name} · rep ${item.rep}: ${outcome.status} · $${outcome.costUsd.toFixed(4)}`);
-      if (outcome.status === "cancelled") { status = "cancelled"; break; }
-      if (outcome.status === "budget") { status = "budget"; break; }
+      trials.push(outcome.trial);
+      progress(`${item.task.name} · ${item.config.name} · rep ${item.rep}: ${outcome.trial.status} · $${outcome.trial.costUsd.toFixed(4)}`);
+      if (outcome.trial.status === "cancelled") { status = "cancelled"; break; }
+      if (outcome.trial.status === "budget" && !outcome.configBudgetHit) { status = "budget"; break; }
     }
   } catch (error) {
     status = signal.aborted ? "cancelled" : "failed";
@@ -126,14 +160,16 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   return { id, status, spentUsd: spent, trials, ...(runError ? { error: runError } : {}) };
 }
 
-async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: Scorer[], task: Task, config: Config, rep: number, signal: AbortSignal, spent: () => number, spend: (cost: number) => void): Promise<Trial> {
+async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: Scorer[], task: Task, config: Config, rep: number, signal: AbortSignal, spent: () => number, spend: (cost: number) => void): Promise<{ trial: Trial; configBudgetHit: boolean }> {
   const id = `${runId}-${crypto.randomUUID().slice(0, 8)}`;
   const started = Date.now();
   const model = runtimeModel(deps.runtime, config.model)!;
   const workspace = await mkdtemp(join(deps.workRoot ?? tmpdir(), "pi-evals-"));
   const agentDir = await mkdtemp(join(deps.workRoot ?? tmpdir(), "pi-evals-agent-"));
-  let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined;
+  const mode = modeOf(config), nonSolo = mode !== "solo", sessionDir = join(agentDir, "sessions");
+  let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined, configBudgetHit = false;
   let usage = zeroUsage(), turns = 0, toolCalls = 0, toolErrors = 0, lastStop: string | undefined, diffStat: string | undefined;
+  let sessionMetrics: SessionMetrics | undefined;
   const checks: Check[] = [];
   let messages: readonly unknown[] = [];
   const limitMs = suite.limits.trialMinutes * 60_000, checkMs = suite.limits.checkMinutes * 60_000;
@@ -153,13 +189,47 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
     if (!status) {
       const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: "off" } as Parameters<typeof SettingsManager.inMemory>[0]);
       const agentBox = new Sandbox(ws, { network: false });
-      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader: EMPTY_LOADER, tools: task.tools, customTools: task.tools.map((name) => confinedTool(name, agentBox)), sessionManager: SessionManager.inMemory(clone), settingsManager });
-      const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name));
+      let resourceLoader: ResourceLoader = EMPTY_LOADER;
+      let sessionManager: SessionManager;
+      if (nonSolo) {
+        await mkdir(sessionDir, { recursive: true });
+        sessionManager = SessionManager.create(clone, sessionDir);
+        if (deps.loadResourceLoader) {
+          resourceLoader = await deps.loadResourceLoader(clone, agentDir, config, task);
+        } else {
+          const defaultLoader = new DefaultResourceLoader({
+            cwd: clone,
+            agentDir,
+            noExtensions: true,
+            noSkills: true,
+            noPromptTemplates: true,
+            noThemes: true,
+            noContextFiles: true,
+            additionalExtensionPaths: resolveExtensions(config),
+            appendSystemPrompt: [modeInstructions(config)],
+          });
+          await defaultLoader.reload();
+          resourceLoader = defaultLoader;
+        }
+      } else {
+        sessionManager = SessionManager.inMemory(clone);
+      }
+      const extensionTools = nonSolo ? new Set(resourceLoader.getExtensions().extensions.flatMap((ext) => [...ext.tools.keys()])) : new Set<string>();
+      const sessionTools = nonSolo ? [...new Set([...task.tools, ...extensionTools])] : task.tools;
+      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader, tools: sessionTools, customTools: task.tools.map((name) => confinedTool(name, agentBox)), sessionManager, settingsManager });
+      const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name) && !extensionTools.has(name));
       if (extra.length) { session.dispose(); await agentBox.close(); throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`); }
       const halt = (reason: TrialStatus) => { stop ??= reason; void session.abort(); };
-      session.agent.streamFunction = budgetedStream(session.agent.streamFunction, () => suite.limits.maxCostUsd - spent(), (reason) => { error ??= reason; halt("budget"); });
+      const trialTokens = () => usage.totalTokens || (usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
+      const remainingCost = () => Math.min(suite.limits.maxCostUsd - spent(), config.maxCostUsd !== undefined ? config.maxCostUsd - usage.cost.total : Infinity);
+      session.agent.streamFunction = budgetedStream(session.agent.streamFunction, remainingCost, (reason) => {
+        if (config.maxCostUsd !== undefined && config.maxCostUsd - usage.cost.total < suite.limits.maxCostUsd - spent()) configBudgetHit = true;
+        error ??= reason;
+        halt("budget");
+      });
       const onAbort = () => halt("cancelled");
       const timer = setTimeout(() => halt("timeout"), limitMs);
+      timer.unref?.();
       if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
       const unsubscribe = session.subscribe((event: any) => {
         if (event.type === "message_end" && event.message.role === "assistant") {
@@ -167,7 +237,9 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
           lastStop = event.message.stopReason;
           if (event.message.stopReason === "error") error = event.message.errorMessage;
           if (event.message.usage) { usage = addUsage(usage, event.message.usage); spend(Number(event.message.usage.cost?.total) || 0); }
-          if (spent() >= suite.limits.maxCostUsd) halt("budget");
+          if (spent() >= suite.limits.maxCostUsd) { configBudgetHit = false; halt("budget"); }
+          else if (config.maxCostUsd !== undefined && usage.cost.total >= config.maxCostUsd) { configBudgetHit = true; error ??= `config ${config.name} cost budget $${config.maxCostUsd} reached`; halt("budget"); }
+          else if (config.maxTokens !== undefined && trialTokens() >= config.maxTokens) { configBudgetHit = true; error ??= `config ${config.name} token budget ${config.maxTokens} reached`; halt("budget"); }
           else if (turns >= suite.limits.maxTurns && event.message.stopReason === "toolUse") halt("turn_limit");
         } else if (event.type === "tool_execution_end" && !event.parentToolCallId) { toolCalls++; if (event.isError) toolErrors++; }
       });
@@ -181,8 +253,23 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
         session.dispose();
         // Ends whatever the agent left running before the checks and host git read the workspace.
         await agentBox.close();
+        if (nonSolo) {
+          sessionMetrics = await collectSessionMetrics(sessionDir);
+          const workerUsage: Usage = {
+            input: sessionMetrics.workerInput,
+            output: sessionMetrics.workerOutput,
+            cacheRead: sessionMetrics.workerCacheRead,
+            cacheWrite: sessionMetrics.workerCacheWrite,
+            totalTokens: sessionMetrics.workerTokens,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: sessionMetrics.workerCostUsd },
+          };
+          if (workerUsage.totalTokens || workerUsage.cost.total) {
+            usage = addUsage(usage, workerUsage);
+            spend(workerUsage.cost.total);
+          }
+        }
+        if (usage.totalTokens || usage.cost.total) deps.report?.(model.provider, model.id, usage);
       }
-      if (usage.totalTokens || usage.cost.total) deps.report?.(model.provider, model.id, usage);
       if (stop !== "cancelled") {
         if (task.checks.length) {
           const checkBox = new Sandbox(ws, { network: task.network });
@@ -204,11 +291,13 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
   } finally {
     await Promise.allSettled([rm(workspace, { recursive: true, force: true }), rm(agentDir, { recursive: true, force: true })]);
   }
-  const trial: Trial = { id, task: task.name, config: config.name, rep, status: status!, costUsd: usage.cost.total, durationMs: Date.now() - started, checks, ...(error ? { error } : {}) };
-  withStore(deps.dataDir, (db) => db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, stop, duration_ms, turns, input, output, cache_read, cache_write, cost, tool_calls, tool_errors, checks, diff_stat, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null, trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null));
+  const durationMs = Date.now() - started;
+  const trialMetrics = computeTrialMetrics({ status: status!, durationMs, lastStop, error, session: sessionMetrics });
+  const trial: Trial = { id, task: task.name, config: config.name, rep, status: status!, costUsd: usage.cost.total, durationMs, checks, mode, metrics: trialMetrics, ...(error ? { error } : {}) };
+  withStore(deps.dataDir, (db) => db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, stop, duration_ms, turns, input, output, cache_read, cache_write, cost, tool_calls, tool_errors, checks, diff_stat, error, mode, metrics) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null, trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null, mode, JSON.stringify(trialMetrics)));
   if (messages.length && !signal.aborted && trial.status !== "budget") await scoreTrial(deps, suite, scorers, trial, messages, signal, spent, spend);
-  return trial;
+  return { trial, configBudgetHit };
 }
 
 async function scoreTrial(deps: BenchDeps, suite: Suite, scorers: Scorer[], trial: Trial, messages: readonly unknown[], signal: AbortSignal, spent: () => number, spend: (cost: number) => void) {

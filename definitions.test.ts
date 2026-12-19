@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { listSuites, loadSuite, parseScorer, parseSuite, parseTask } from "./definitions.ts";
+import { BENCH_MODES, listSuites, loadSuite, parseScorer, parseSuite, parseTask, swarmBenchmarkConfigs } from "./definitions.ts";
 import { digest, parseVerdict } from "./judge.ts";
 
 const SHA = "a".repeat(40);
@@ -34,6 +34,10 @@ test("a suite needs configs and a budget; trial count and repetitions are bounde
   assert.throws(() => parseSuite("s", base + "repetitions: 1.5\n", tasks), /whole numbers/);
   assert.throws(() => parseSuite("s", base + "tasks: [missing]\n", tasks), /no tasks\/missing\.yaml/);
   assert.throws(() => parseSuite("s", "configs:\n  - { name: a, model: p/m }\n  - { name: a, model: p/n }\nlimits: { maxCostUsd: 2 }\n", tasks), /unique/);
+  const capped = parseSuite("s", "configs:\n  - { name: a, model: p/m, maxCostUsd: 0.5, maxTokens: 12000 }\n  - { name: b, model: p/m }\nlimits: { maxCostUsd: 2 }\n", tasks);
+  assert.deepEqual(capped.configs, [{ name: "a", model: "p/m", thinking: "medium", maxCostUsd: 0.5, maxTokens: 12000 }, { name: "b", model: "p/m", thinking: "medium" }]);
+  assert.throws(() => parseSuite("s", "configs:\n  - { name: a, model: p/m, maxCostUsd: 0 }\nlimits: { maxCostUsd: 2 }\n", tasks), /from 0.01 to 1000/);
+  assert.throws(() => parseSuite("s", "configs:\n  - { name: a, model: p/m, maxTokens: 1.5 }\nlimits: { maxCostUsd: 2 }\n", tasks), /whole number/);
   const many = new Map(Array.from({ length: 30 }, (_, i) => [`t${i}`, { ...parseTask("t.yaml", taskYaml), name: `t${i}` }]));
   assert.throws(() => parseSuite("s", base.replace("configs:", "repetitions: 7\nconfigs:"), many), /more than 200 trials/);
 });
@@ -80,4 +84,50 @@ test("the judge's digest keeps text and tool calls, drops system prompts and thi
   assert.ok(long.length < 81_000);
   assert.match(long, /^USER: FIRST/);
   assert.match(long, /USER: LAST$/);
+});
+
+test("parseSuite validates mode, extensions and verifierModel while staying backward-compatible", () => {
+  const tasks = new Map([["t", parseTask("t.yaml", taskYaml)]]);
+  assert.deepEqual(BENCH_MODES, ["solo", "teamwork", "swarm", "swarm_evidence", "swarm_verified"]);
+  const suite = parseSuite("s", `
+configs:
+  - name: s1
+    model: p/m
+    mode: swarm_verified
+    extensions: [/abs/pi-swarm/index.ts, /abs/pi-swarm/index.ts]
+    verifierModel: p/v
+limits: { maxCostUsd: 5 }
+`, tasks);
+  assert.deepEqual(suite.configs, [{ name: "s1", model: "p/m", thinking: "medium", mode: "swarm_verified", extensions: ["/abs/pi-swarm/index.ts"], verifierModel: "p/v" }]);
+  assert.throws(() => parseSuite("s", "configs: [{ name: a, model: p/m, mode: bad }]\nlimits: { maxCostUsd: 1 }\n", tasks), /must be one of solo, teamwork, swarm, swarm_evidence, swarm_verified/);
+  assert.throws(() => parseSuite("s", "configs: [{ name: a, model: p/m, verifierModel: bad }]\nlimits: { maxCostUsd: 1 }\n", tasks), /provider\/model/);
+  assert.throws(() => parseSuite("s", "configs: [{ name: a, model: p/m, extensions: [\"\"] }]\nlimits: { maxCostUsd: 1 }\n", tasks), /non-empty string/);
+});
+
+test("swarmBenchmarkConfigs builds canonical A-F configs", () => {
+  const configs = swarmBenchmarkConfigs("p/main", "high", {
+    matchedMaxTokens: 50_000,
+    matchedMaxCostUsd: 1.5,
+    teamworkExtension: "/ext/teamwork.ts",
+    swarmExtension: "/ext/swarm.ts",
+    verifierModel: "p/ver",
+  });
+  assert.deepEqual(configs.map((c) => [c.name, c.mode]), [
+    ["a-solo", "solo"],
+    ["b-solo-budget", "solo"],
+    ["c-teamwork", "teamwork"],
+    ["d-swarm", "swarm"],
+    ["e-swarm-evidence", "swarm_evidence"],
+    ["f-swarm-verified", "swarm_verified"],
+  ]);
+  assert.equal(configs[1]!.maxTokens, 50_000);
+  assert.equal(configs[1]!.maxCostUsd, 1.5);
+  assert.deepEqual(configs[2]!.extensions, ["/ext/teamwork.ts"]);
+  assert.deepEqual(configs[3]!.extensions, ["/ext/swarm.ts"]);
+  assert.deepEqual(configs[4]!.extensions, ["/ext/swarm.ts"]);
+  assert.deepEqual(configs[5]!.extensions, ["/ext/swarm.ts"]);
+  assert.equal(configs[5]!.verifierModel, "p/ver");
+  assert.equal(configs[0]!.thinking, "high");
+  assert.throws(() => swarmBenchmarkConfigs("bad"), /provider\/model/);
+  assert.throws(() => swarmBenchmarkConfigs("p/main", "low", { verifierModel: "bad" }), /provider\/model/);
 });

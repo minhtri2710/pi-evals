@@ -2,10 +2,12 @@ import { readdir, readFile } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { parse } from "yaml";
 
+export const BENCH_MODES = ["solo", "teamwork", "swarm", "swarm_evidence", "swarm_verified"] as const;
+export type BenchMode = (typeof BENCH_MODES)[number];
 /** A scorer: an LLM-as-a-judge rubric in `scorers/<name>.md`, YAML frontmatter then the rubric. */
 export type Scorer = { name: string; description: string; judge?: string; rubric: string };
-/** One model configuration a suite compares. */
-export type Config = { name: string; model: string; thinking: Thinking };
+/** One model configuration a suite compares; optional per-config caps limit each trial without lowering the suite budget. */
+export type Config = { name: string; model: string; thinking: Thinking; maxCostUsd?: number; maxTokens?: number; mode?: BenchMode; extensions?: string[]; verifierModel?: string };
 /**
  * A task pinned to a repository commit: `setup` runs in a fresh clone at `commit` before the agent, the agent gets the
  * prompt there, then `checks` run there. Setup, the agent's bash and the checks run in microVMs over the clone (see
@@ -73,9 +75,15 @@ export function parseSuite(suiteName: string, source: string, tasks: Map<string,
   if (!picked.length) fail(where, "has no tasks");
   const configs = list(raw.configs, `${where} configs`).map((item, i) => {
     const at = `${where} configs[${i}]`, config = object(item, at);
-    only(config, ["name", "model", "thinking"], at);
+    only(config, ["name", "model", "thinking", "maxCostUsd", "maxTokens", "mode", "extensions", "verifierModel"], at);
     const thinking = config.thinking === undefined ? "medium" : (THINKING as readonly unknown[]).includes(config.thinking) ? config.thinking as Thinking : fail(`${at} thinking`, `must be one of ${THINKING.join(", ")}`);
-    return { name: name(config.name, `${at} name`), model: model(config.model, `${at} model`), thinking };
+    const maxCostUsd = config.maxCostUsd === undefined ? undefined : bounded(config.maxCostUsd, `${at} maxCostUsd`, 0.01, 1000);
+    const maxTokens = config.maxTokens === undefined ? undefined : bounded(config.maxTokens, `${at} maxTokens`, 1, 100_000_000);
+    if (maxTokens !== undefined && !Number.isInteger(maxTokens)) fail(`${at} maxTokens`, "must be a whole number");
+    const mode = config.mode === undefined ? undefined : (BENCH_MODES as readonly unknown[]).includes(config.mode) ? config.mode as BenchMode : fail(`${at} mode`, `must be one of ${BENCH_MODES.join(", ")}`);
+    const extensions = config.extensions === undefined ? undefined : [...new Set(list(config.extensions, `${at} extensions`).map((ext, j) => text(ext, `${at} extensions[${j}]`, 4096)))];
+    const verifierModel = config.verifierModel === undefined ? undefined : model(config.verifierModel, `${at} verifierModel`);
+    return { name: name(config.name, `${at} name`), model: model(config.model, `${at} model`), thinking, ...(maxCostUsd !== undefined ? { maxCostUsd } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}), ...(mode !== undefined ? { mode } : {}), ...(extensions !== undefined ? { extensions } : {}), ...(verifierModel !== undefined ? { verifierModel } : {}) };
   });
   if (!configs.length) fail(where, "needs at least one config");
   if (new Set(configs.map((config) => config.name)).size !== configs.length) fail(where, "config names must be unique");
@@ -94,6 +102,26 @@ export function parseSuite(suiteName: string, source: string, tasks: Map<string,
   if (picked.length * configs.length * repetitions > MAX_TRIALS) fail(where, `plans more than ${MAX_TRIALS} trials`);
   const scorers = list(raw.scorers ?? [], `${where} scorers`).map((item, i) => name(item, `${where} scorers[${i}]`));
   return { name: suiteName, description: raw.description === undefined ? "" : text(raw.description, `${where} description`, 300), tasks: picked, configs, repetitions, scorers: [...new Set(scorers)], ...(raw.judge !== undefined ? { judge: model(raw.judge, `${where} judge`) } : {}), limits };
+}
+
+/** The six canonical A-F configs for comparing solo, budget-matched solo, teamwork, swarm, evidence-swarm and verified-swarm. */
+export function swarmBenchmarkConfigs(
+  modelSpec: string,
+  thinking: Thinking = "medium",
+  options: { matchedMaxTokens?: number; matchedMaxCostUsd?: number; teamworkExtension?: string; swarmExtension?: string; verifierModel?: string } = {},
+): Config[] {
+  const checkedModel = model(modelSpec, "swarmBenchmarkConfigs model");
+  const checkedVerifier = options.verifierModel === undefined ? undefined : model(options.verifierModel, "swarmBenchmarkConfigs verifierModel");
+  const swarmExt = options.swarmExtension ? { extensions: [options.swarmExtension] } : {};
+  const teamworkExt = options.teamworkExtension ? { extensions: [options.teamworkExtension] } : {};
+  return [
+    { name: "a-solo", model: checkedModel, thinking, mode: "solo" },
+    { name: "b-solo-budget", model: checkedModel, thinking, mode: "solo", ...(options.matchedMaxTokens !== undefined ? { maxTokens: options.matchedMaxTokens } : {}), ...(options.matchedMaxCostUsd !== undefined ? { maxCostUsd: options.matchedMaxCostUsd } : {}) },
+    { name: "c-teamwork", model: checkedModel, thinking, mode: "teamwork", ...teamworkExt },
+    { name: "d-swarm", model: checkedModel, thinking, mode: "swarm", ...swarmExt },
+    { name: "e-swarm-evidence", model: checkedModel, thinking, mode: "swarm_evidence", ...swarmExt },
+    { name: "f-swarm-verified", model: checkedModel, thinking, mode: "swarm_verified", ...swarmExt, ...(checkedVerifier !== undefined ? { verifierModel: checkedVerifier } : {}) },
+  ];
 }
 
 async function entries(dir: string) {

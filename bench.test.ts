@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type AssistantMessage, calculateCost, createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { createExtensionRuntime, ModelRuntime, type ResourceLoader } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { activeRuns, cancelRun, runBenchmark } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import type { Scorer, Suite, Task } from "./definitions.ts";
@@ -234,5 +237,164 @@ test("one benchmark runs at a time in a process", async () => {
     await assert.rejects(runBenchmark(s.deps, suite([task(s.repo, s.first)]), []), /already running/);
     cancelRun(activeRuns()[0]!);
     await first;
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("per-config maxCostUsd and maxTokens stop only that trial and let later configs finish", vm, async () => {
+  const s = await setup(0.2);
+  try {
+    s.faux.setResponses([writes(), writes(), fauxAssistantMessage("done b")]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], {
+      configs: [{ name: "capped", model: "faux/a", thinking: "off", maxCostUsd: 0.35 }, { name: "free", model: "faux/b", thinking: "off" }],
+      limits: { ...limits, maxCostUsd: 5 },
+    }), []);
+    assert.equal(outcome.status, "done");
+    assert.deepEqual(outcome.trials.map((t) => [t.config, t.status]), [["capped", "budget"], ["free", "done"]]);
+    assert.match(outcome.trials[0]!.error!, /budget: .*remaining \$0\.0000|cost budget \$0\.35 reached/);
+    assert.equal(s.reported.length, 2, "usage is reported even for budget-stopped trial");
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+  const t = await setup(0.01);
+  try {
+    const tokenTurn = () => {
+      const msg = writes();
+      return { ...msg, usage: { input: 600, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 700, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 } } };
+    };
+    t.faux.setResponses([tokenTurn(), tokenTurn(), fauxAssistantMessage("done b")]);
+    const outcome = await runBenchmark(t.deps, suite([task(t.repo, t.first, { checks: [] })], {
+      configs: [{ name: "tok", model: "faux/a", thinking: "off", maxTokens: 500 }, { name: "ok", model: "faux/b", thinking: "off" }],
+      limits: { ...limits, maxCostUsd: 5 },
+    }), []);
+    assert.equal(outcome.status, "done");
+    assert.deepEqual(outcome.trials.map((tr) => [tr.config, tr.status]), [["tok", "budget"], ["ok", "done"]]);
+    assert.match(outcome.trials[0]!.error!, /token budget 500 reached/);
+  } finally { await rm(t.root, { recursive: true, force: true }); }
+});
+
+test("deps.report runs in finally when usage > 0 even if an error occurred during session.prompt", vm, async () => {
+  const s = await setup(0.05);
+  try {
+    s.faux.setResponses([writes(), async () => { throw new Error("provider boom"); }]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.equal(outcome.trials[0]!.status, "error");
+    assert.equal(s.reported.length, 1);
+    assert.equal(s.reported[0]!.model, "faux/a");
+    assert.ok(s.reported[0]!.cost > 0);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("preflight validates verifierModel and extension paths for non-solo modes", async () => {
+  const s = await setup();
+  try {
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first)], {
+      configs: [{ name: "v", model: "faux/a", thinking: "off", mode: "swarm_verified", extensions: [join(s.root, "missing-ext.ts")], verifierModel: "nope/v" }],
+    }), []);
+    assert.equal(outcome.status, "failed");
+    assert.match(outcome.error!, /verifier of config v model nope\/v is not known/);
+    assert.match(outcome.error!, /extension .*missing-ext\.ts does not exist/);
+    assert.equal(s.faux.state.callCount, 0);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("non-solo mode loads extension tools via loadResourceLoader, collects worker metrics/usage without double-counting, and stores mode/metrics", vm, async () => {
+  const s = await setup(0.01);
+  try {
+    let sawAppendPrompt = false;
+    const extLoader = (): ResourceLoader => {
+      const extRuntime = createExtensionRuntime();
+      const toolDef = {
+        name: "swarm_stub",
+        label: "swarm_stub",
+        description: "stub swarm tool",
+        parameters: Type.Object({}),
+        execute: async (_id: string, _params: unknown, _signal: unknown, _onUpdate: unknown, ctx: any) => {
+          const sessionDir = ctx.sessionManager.getSessionDir();
+          const sessionId = ctx.sessionManager.getSessionId();
+          const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 24);
+          // Write a worker usage entry and a durable swarm board SQLite file.
+          await writeFile(join(sessionDir, "worker-usage.jsonl"), JSON.stringify({
+            type: "usage",
+            id: "wu1",
+            timestamp: "2026-01-01T00:00:01Z",
+            kind: "swarm",
+            usage: { input: 200, output: 100, cacheRead: 0, cacheWrite: 0, totalTokens: 300, cost: { total: 0.25 } },
+          }) + "\n");
+          const db = new DatabaseSync(join(sessionDir, `pi-swarm-${hash}.sqlite`));
+          db.exec("CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, retired_at INTEGER); CREATE TABLE document_revisions (document_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL);");
+          db.prepare("INSERT INTO documents VALUES (1, 'swarm.state', NULL)").run();
+          db.prepare("INSERT INTO document_revisions VALUES (1, 1, 'base', 1, ?)").run(JSON.stringify({
+            workers: [{ name: "w1", owns: ["a.txt"] }],
+            messages: [
+              { seq: 1, workerId: "w1", text: "@w2 please check", mentions: ["w2"], timestamp: "2026-01-01T00:00:00.000Z" },
+              { seq: 2, workerId: "w2", text: "@w1 [fix] done", mentions: ["w1"], timestamp: "2026-01-01T00:00:02.000Z" },
+            ],
+          }));
+          db.close();
+          return { content: [{ type: "text" as const, text: "swarm ok" }], details: {} };
+        },
+      };
+      return {
+        getExtensions: () => ({
+          extensions: [{
+            path: "/stub/swarm.ts",
+            resolvedPath: "/stub/swarm.ts",
+            sourceInfo: { path: "/stub/swarm.ts", source: "local", scope: "user", origin: "top-level" },
+            handlers: new Map(),
+            tools: new Map([["swarm_stub", { definition: toolDef, sourceInfo: { path: "/stub/swarm.ts", source: "local", scope: "user", origin: "top-level" } }]]),
+            messageRenderers: new Map(),
+            commands: new Map(),
+            flags: new Map(),
+            shortcuts: new Map(),
+          }],
+          errors: [],
+          runtime: extRuntime,
+        }),
+        getSkills: () => ({ skills: [], diagnostics: [] }),
+        getPrompts: () => ({ prompts: [], diagnostics: [] }),
+        getThemes: () => ({ themes: [], diagnostics: [] }),
+        getAgentsFiles: () => ({ agentsFiles: [] }),
+        getSystemPrompt: () => undefined,
+        getSystemPromptSource: () => undefined,
+        getAppendSystemPrompt: () => { sawAppendPrompt = true; return ["swarm mode"]; },
+        getAppendSystemPromptSources: () => [],
+        extendResources: () => {},
+        reload: async () => {},
+      } as unknown as ResourceLoader;
+    };
+
+    s.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("swarm_stub", {})], { stopReason: "toolUse" }),
+      writes(),
+      fauxAssistantMessage("done"),
+    ]);
+    const outcome = await runBenchmark(
+      { ...s.deps, loadResourceLoader: extLoader },
+      suite([task(s.repo, s.first)], {
+        configs: [{ name: "d-swarm", model: "faux/a", thinking: "off", mode: "swarm" }],
+      }),
+      [],
+    );
+    assert.equal(outcome.status, "done", outcome.error);
+    assert.equal(sawAppendPrompt, true);
+    assert.equal(outcome.trials[0]!.status, "passed");
+    // 3 coordinator turns * $0.01 + $0.25 worker usage = $0.28 (not double-counted).
+    assert.equal(Number(outcome.spentUsd.toFixed(4)), 0.28);
+    assert.equal(Number(outcome.trials[0]!.costUsd.toFixed(4)), 0.28);
+    assert.equal(Number(s.reported[0]!.cost.toFixed(4)), 0.28);
+    assert.equal(outcome.trials[0]!.mode, "swarm");
+    assert.equal(outcome.trials[0]!.metrics?.workerTokens, 300);
+    assert.equal(outcome.trials[0]!.metrics?.workerCostUsd, 0.25);
+    assert.equal(outcome.trials[0]!.metrics?.fixRounds, 1);
+    assert.equal(outcome.trials[0]!.metrics?.usefulHandoffs, 1);
+    assert.equal(outcome.trials[0]!.metrics?.idleMs, 2000);
+    assert.equal(outcome.trials[0]!.metrics?.falseCompletion, false);
+    assert.ok(typeof outcome.trials[0]!.metrics?.timeToVerifiedMs === "number");
+    withStore(s.data, (db) => {
+      const [group] = compareRuns(db, [outcome.id]);
+      assert.equal(group!.mode, "swarm");
+      assert.equal(group!.meanFixRounds, 1);
+      assert.equal(group!.meanUsefulHandoffs, 1);
+      assert.equal(group!.meanIdleMs, 2000);
+      assert.match(formatComparison([group!]), /metrics: false-done 0 \(0%\).*fix 1\.0 · handoffs 1\.0.*idle 2\.0s/);
+    });
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });

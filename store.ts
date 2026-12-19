@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS facts (path TEXT NOT NULL REFERENCES sessions(path) O
 CREATE INDEX IF NOT EXISTS facts_path ON facts(path);
 CREATE INDEX IF NOT EXISTS facts_key ON facts(key);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, suite TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, ended INTEGER, pid INTEGER NOT NULL, spec TEXT NOT NULL, error TEXT);
-CREATE TABLE IF NOT EXISTS trials (id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, task TEXT NOT NULL, sha TEXT NOT NULL, config TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, rep INTEGER NOT NULL, status TEXT NOT NULL, stop TEXT, duration_ms INTEGER NOT NULL, turns INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost REAL NOT NULL, tool_calls INTEGER NOT NULL, tool_errors INTEGER NOT NULL, checks TEXT NOT NULL, diff_stat TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS trials (id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, task TEXT NOT NULL, sha TEXT NOT NULL, config TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, rep INTEGER NOT NULL, status TEXT NOT NULL, stop TEXT, duration_ms INTEGER NOT NULL, turns INTEGER NOT NULL, input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost REAL NOT NULL, tool_calls INTEGER NOT NULL, tool_errors INTEGER NOT NULL, checks TEXT NOT NULL, diff_stat TEXT, error TEXT, mode TEXT, metrics TEXT);
 CREATE INDEX IF NOT EXISTS trials_run ON trials(run);
 CREATE TABLE IF NOT EXISTS scores (id TEXT PRIMARY KEY, created INTEGER NOT NULL, target TEXT NOT NULL, scorer TEXT NOT NULL, judge TEXT NOT NULL, score REAL NOT NULL, rationale TEXT NOT NULL, findings TEXT NOT NULL, cost REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS scores_target ON scores(target);
@@ -23,12 +23,16 @@ function open(dir: string) {
   const db = new DatabaseSync(join(dir, "evals.sqlite"));
   try {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-    if (db.prepare("PRAGMA user_version").get()?.user_version !== 5) transaction(db, () => {
-      // Only the disposable JSONL index changes. Run records and scores are independent.
-      const version = db.prepare("PRAGMA user_version").get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error("Unknown evals database schema");
-      if (version !== 5) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions; PRAGMA user_version=5");
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 6) transaction(db, () => {
+      const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+      if (![0, 1, 2, 3, 4, 5, 6].includes(version)) throw new Error("Unknown evals database schema");
+      // Only the disposable JSONL index changes before v5; runs, trials and scores are preserved in place.
+      if (version < 5) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
       db.exec(SCHEMA);
+      const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
+      if (!cols.has("mode")) db.exec("ALTER TABLE trials ADD COLUMN mode TEXT");
+      if (!cols.has("metrics")) db.exec("ALTER TABLE trials ADD COLUMN metrics TEXT");
+      db.exec("PRAGMA user_version=6");
     });
     return db;
   } catch (error) { db.close(); throw error; }
