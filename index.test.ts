@@ -9,6 +9,8 @@ import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import extension, { evalsDir, periodFilter, storedSession } from "./index.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
+/** Boots a Gondolin microVM, which cannot nest: skipped only inside the sandbox's guest, marked by the variable only it sets. */
+const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
 
 const NOW = Date.parse("2026-12-14T00:00:00Z");
 test("periodFilter reads 24h, 7d, 4w and all, and refuses anything else", () => {
@@ -109,7 +111,7 @@ test("eval_score asks first, records the verdict and its usage; without a UI it 
   } finally { await headless.done(); }
 });
 
-test("a declined benchmark spends nothing; an approved one runs through the session's providers and reports usage", async () => {
+test("a declined benchmark spends nothing; an approved one runs through the session's providers and reports usage", vm, async () => {
   const e = await load({ hasUI: true, confirm: false });
   const repo = join(e.agentDir, "repo");
   try {
@@ -147,7 +149,7 @@ test("a session file is read without being rewritten", async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
-test("session_shutdown cancels a running benchmark except on reload", async () => {
+test("session_shutdown cancels a running benchmark except on reload", vm, async () => {
   const e = await load({ hasUI: true });
   const repo = join(e.agentDir, "repo");
   try {

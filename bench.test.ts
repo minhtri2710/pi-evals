@@ -13,6 +13,8 @@ import { activeRuns, cancelRun, runBenchmark } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import type { Scorer, Suite, Task } from "./definitions.ts";
 import { withStore } from "./store.ts";
+/** Boots a Gondolin microVM, which cannot nest: skipped only inside the sandbox's guest, marked by the variable only it sets. */
+const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
 
 /**
  * A faux provider whose every response costs `cost` dollars, so budgets can be tested, and a "metered" model ($100 per
@@ -53,7 +55,7 @@ const task = (repo: string, commit: string, extra: Partial<Task> = {}): Task => 
 const suite = (tasks: Task[], extra: Partial<Suite> = {}): Suite => ({ name: "s", description: "", tasks, configs: [{ name: "a", model: "faux/a", thinking: "off" }, { name: "b", model: "faux/b", thinking: "off" }], repetitions: 1, scorers: [], limits, ...extra });
 const writes = () => fauxAssistantMessage([fauxToolCall("write", { path: "out.txt", content: "x" })], { stopReason: "toolUse" });
 
-test("each trial runs in its own clone at the pinned commit; checks, usage, cleanup and comparison", async () => {
+test("each trial runs in its own clone at the pinned commit; checks, usage, cleanup and comparison", vm, async () => {
   const s = await setup();
   try {
     s.faux.setResponses([writes(), fauxAssistantMessage("done"), fauxAssistantMessage("did nothing")]);
@@ -75,7 +77,7 @@ test("each trial runs in its own clone at the pinned commit; checks, usage, clea
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("the budget stops a run at the response that reaches it, and later trials do not start", async () => {
+test("the budget stops a run at the response that reaches it, and later trials do not start", vm, async () => {
   const s = await setup(0.4);
   try {
     s.faux.setResponses([writes(), writes(), writes(), fauxAssistantMessage("never")]);
@@ -88,7 +90,7 @@ test("the budget stops a run at the response that reaches it, and later trials d
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("each request's output is capped to what the budget has left, and one the budget cannot cover is not sent", async () => {
+test("each request's output is capped to what the budget has left, and one the budget cannot cover is not sent", vm, async () => {
   const s = await setup();
   try {
     s.faux.setResponses(Array.from({ length: 10 }, writes));
@@ -101,7 +103,7 @@ test("each request's output is capped to what the budget has left, and one the b
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("a judge request the budget cannot cover is not sent", async () => {
+test("a judge request the budget cannot cover is not sent", vm, async () => {
   const s = await setup(0.01);
   try {
     s.faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage('{"score": 8, "rationale": "ok", "findings": []}')]);
@@ -112,7 +114,7 @@ test("a judge request the budget cannot cover is not sent", async () => {
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("the turn limit stops a trial that keeps calling tools", async () => {
+test("the turn limit stops a trial that keeps calling tools", vm, async () => {
   const s = await setup();
   try {
     s.faux.setResponses([writes(), writes(), writes(), writes()]);
@@ -122,7 +124,7 @@ test("the turn limit stops a trial that keeps calling tools", async () => {
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("cancelling aborts the trial in flight and its setup command, and stores the run as cancelled", async () => {
+test("cancelling aborts the trial in flight and its setup command, and stores the run as cancelled", vm, async () => {
   const s = await setup();
   try {
     const run = runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: ["touch started && sleep 30"] })]), []);
@@ -141,7 +143,7 @@ test("cancelling aborts the trial in flight and its setup command, and stores th
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("setup, the agent's bash and the checks run sandboxed: no writes outside the clone or to its .git, no home secrets, credentials or host loopback; network for setup and for checks only when allowed", async () => {
+test("setup, the agent's bash and the checks run sandboxed: no writes outside the clone or to its .git, no home secrets, credentials or host loopback; network for setup and for checks only when allowed", vm, async () => {
   const s = await setup();
   const server = createServer((socket) => socket.end("hello")).listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -205,7 +207,7 @@ test("preflight refuses an unknown model, a missing commit and a scorer without 
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("scorers judge each trial; judge spend counts toward the budget and is reported", async () => {
+test("scorers judge each trial; judge spend counts toward the budget and is reported", vm, async () => {
   const s = await setup(0.01);
   try {
     s.faux.setResponses([writes(), fauxAssistantMessage("done"), (context: any) => {
