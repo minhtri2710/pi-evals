@@ -21,7 +21,7 @@ const MAX_LIMIT = 200;
 
 export const evalsDir = () => join(getAgentDir(), "evals");
 /** Where Pi keeps session files: the same order Pi resolves it (environment, then the sessionDir setting, then the agent dir). */
-const sessionsRoot = (settings: { sessionDir?: unknown }) => process.env.PI_CODING_AGENT_SESSION_DIR || (typeof settings.sessionDir === "string" && settings.sessionDir ? settings.sessionDir.replace(/^~(?=$|\/)/, process.env.HOME ?? "~") : join(getAgentDir(), "sessions"));
+export const sessionsRoot = (settings: { sessionDir?: unknown }) => process.env.PI_CODING_AGENT_SESSION_DIR || (typeof settings.sessionDir === "string" && settings.sessionDir ? settings.sessionDir.replace(/^~(?=$|\/)/, process.env.HOME ?? "~") : join(getAgentDir(), "sessions"));
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 

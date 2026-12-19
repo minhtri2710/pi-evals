@@ -12,6 +12,92 @@ const duration = (v: unknown) => typeof v === "number" && Number.isFinite(v) && 
 
 type Receipt = { id: string; source?: string; exit?: number; skills?: { name: string; reference?: string }[] };
 
+/** Programs whose first plain word is a subcommand worth counting (git diff, npm run, npx tsc); for others it may be a file name. */
+const SUBCOMMANDS = new Set(["git", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "cargo", "go", "docker", "kubectl", "gh", "brew", "pip", "uv"]);
+const PREFIX = new Set(["if", "while", "until", "then", "do", "else", "elif", "!", "time"]);
+const SKIP = new Set(["cd", "for", "case", "fi", "done", "esac", "in"]);
+const PROGRAM = /^[a-z][a-z0-9._+-]{0,39}$/, WORD = /^[a-z][a-z0-9-]{0,29}$/;
+
+/**
+ * The shapes of a shell command: per simple command, the program's basename, plus its first word for SUBCOMMANDS
+ * (`cd x && git diff --stat; sed -n 1p f` -> ["git diff", "sed"]). Quoted text, $(...), ${...}, backticks, comments
+ * and heredoc bodies are dropped before splitting, and only plain lowercase names are kept, so no argument, path,
+ * flag value or other text of the command comes out. Conservative: what it cannot read as a plain name it skips.
+ */
+export function commandShapes(command: unknown): string[] {
+  if (typeof command !== "string" || command.length > 200_000) return [];
+  let text = "", end: string | undefined;
+  for (const line of command.split("\n")) {
+    if (end !== undefined) { if (line.replace(/^\t+/, "") === end) end = undefined; continue; }
+    text += line + "\n";
+    end = /(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(line)?.[2];
+  }
+  let skeleton = "", i = 0;
+  const close = (open: string, shut: string) => { let depth = 0; do { if (text[i] === open) depth++; else if (text[i] === shut) depth--; else if (text[i] === "\\") i++; i++; } while (depth > 0 && i < text.length); };
+  while (i < text.length) {
+    const c = text[i]!;
+    if (c === "\\") { i += 2; skeleton += "Q"; }
+    else if (c === "'") { const j = text.indexOf("'", i + 1); i = j < 0 ? text.length : j + 1; skeleton += "Q"; }
+    else if (c === '"' || c === "`") { let j = i + 1; while (j < text.length && text[j] !== c) j += text[j] === "\\" ? 2 : 1; i = j + 1; skeleton += "Q"; }
+    else if (c === "$" && (text[i + 1] === "(" || text[i + 1] === "{")) { i++; close(text[i]!, text[i] === "(" ? ")" : "}"); skeleton += "Q"; }
+    else if (c === "#" && (i === 0 || /[\s;&|(]/.test(text[i - 1]!))) { const j = text.indexOf("\n", i); i = j < 0 ? text.length : j; }
+    else { skeleton += ";&|\n(){}".includes(c) ? "\n" : c; i++; }
+  }
+  const shapes: string[] = [];
+  for (const segment of skeleton.split("\n")) {
+    const words = segment.split(/\s+/).filter(Boolean);
+    let k = 0;
+    while (k < words.length && (PREFIX.has(words[k]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k]!))) k++;
+    const word = words[k];
+    if (!word || SKIP.has(word)) continue;
+    const program = word.slice(word.lastIndexOf("/") + 1);
+    if (!PROGRAM.test(program)) continue;
+    const sub = words[k + 1];
+    shapes.push(SUBCOMMANDS.has(program) && sub && WORD.test(sub) ? program + " " + sub : program);
+    if (shapes.length >= 100) break;
+  }
+  return shapes;
+}
+const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
+/**
+ * The namespace names a Code Mode section lists, from the lines after "Namespaces of tools scripts can call" up to the
+ * section's end: "- <name>: description" or "- <name> (connecting...)". Only the names, never the descriptions.
+ */
+export function offeredNamespaces(section: unknown): string[] {
+  if (typeof section !== "string") return [];
+  const start = section.indexOf("Namespaces of tools scripts can call");
+  if (start < 0) return [];
+  const names: string[] = [];
+  for (const line of section.slice(section.indexOf("\n", start) + 1).split("\n")) {
+    const found = /^- ([A-Za-z0-9_.-]{1,64})(?=:| \(|$)/.exec(line);
+    if (!found) break;
+    names.push(found[1]!);
+  }
+  return names;
+}
+/**
+ * The names a Code Mode script asks api() about: api("a"), api("a", "b") and api({ namespace: "a" }). Only quoted plain
+ * names directly in the call count; a query text, a variable or anything else is skipped.
+ */
+export function discoveredNames(code: unknown): string[] {
+  if (typeof code !== "string" || code.length > 500_000) return [];
+  const names = new Set<string>();
+  for (const call of code.matchAll(/\bapi\(\s*([^()]{0,400})\)/g)) {
+    const args = call[1]!;
+    const quoted = /^(?:(['"`])[A-Za-z0-9_.-]{1,64}\1\s*,?\s*)+$/.test(args) ? [...args.matchAll(/(['"`])([A-Za-z0-9_.-]{1,64})\1/g)].map((m) => m[2]!) : [];
+    const field = /\bnamespace\s*:\s*(['"`])([A-Za-z0-9_.-]{1,64})\1/.exec(args)?.[2];
+    for (const name of [...quoted, ...field ? [field] : []]) names.add(name);
+  }
+  return [...names];
+}
+
+/** The command of a bash call: a native call's arguments, or a Code Mode row's JSON args. */
+function commandOf(call: any) {
+  if (typeof call?.arguments?.command === "string") return call.arguments.command;
+  if (typeof call?.args !== "string") return undefined;
+  try { return JSON.parse(call.args)?.command; } catch { return undefined; }
+}
+
 /** Native nested receipts omit structured results and tool origin. Keep just the missing metadata per outer call. */
 export function observeTools(pi: ExtensionAPI) {
   const pending = new Map<string, Receipt[]>();
@@ -103,7 +189,16 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
     latest: dump(latest),
     receipts: [...receipts.values()].map(({ id, source, exit, skills }) => ({ id, source, exit, skills })),
   });
+  const commands = (call: Fact, source: any) => {
+    for (const [i, command] of [...new Set(commandShapes(commandOf(source)))].entries()) facts.push({ key: call.key + ":cmd:" + i, kind: "command", at: call.at, tool: "bash", command, layer: call.layer, worker: call.worker });
+  };
   const observe = (entry: any, key: string, at: number) => {
+    const system = entry.type === "message" && entry.message?.role === "system" ? entry.message : undefined;
+    if (system) {
+      // What the model was offered at this point: direct tools by name and the Code Mode namespaces its section lists.
+      for (const [i, tool] of list(system.toolsAdded).entries()) if (typeof tool?.name === "string" && NAME.test(tool.name)) facts.push({ key: key + ":offered:" + i, kind: "offered", source: "tool", at, tool: tool.name, worker });
+      for (const [i, name] of offeredNamespaces(system.sections?.codemode).entries()) facts.push({ key: key + ":namespace:" + i, kind: "offered", source: "namespace", at, tool: name, worker });
+    }
     if (entry.type === "custom" && entry.customType === RECEIPT) {
       for (const item of list(entry.data?.records)) if (typeof item?.id === "string") receipts.set(item.id, item);
     }
@@ -124,6 +219,8 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
         const fact: Fact = { key: key + ":call:" + i, kind: "tool", at, layer: "direct", outcome: "missing", worker,
           tool: nameOf(block.name) ?? "?", provider: nameOf(message.provider), model: nameOf(message.responseModel ?? message.model) };
         facts.push(fact);
+        if (fact.tool === "bash") commands(fact, block);
+        if (fact.tool === "codemode") for (const [j, name] of discoveredNames(block.arguments?.code).entries()) facts.push({ key: fact.key + ":api:" + j, kind: "discovery", at, tool: name, worker });
         pending.push({ id: block.id, key: fact.key, fact });
       }
     } else if (message?.role === "toolResult") {
@@ -149,6 +246,7 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
         const nested: Fact = { kind: "tool", key: direct.key + ":nested:" + i, at: direct.at, provider: direct.provider, model: direct.model, layer: "nested", worker };
         apply(nested, child, id);
         facts.push(nested);
+        if (nested.tool === "bash") commands(nested, child);
       }
     }
     branches.set(entry.id, pending);
@@ -175,7 +273,7 @@ export function workerFacts(file: string, worker: string, facts: Fact[], signal?
     for (const row of db.prepare("SELECT record FROM entries ORDER BY id").iterate()) {
       signal?.throwIfAborted();
       const e = JSON.parse(String(row.record));
-      if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant") continue;
+      if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant" && e.kind !== "pi.system") continue;
       const message = e.model?.[0];
       if (!Number.isFinite(message?.timestamp)) continue;
       let observe = conversations.get(e.conversationId);

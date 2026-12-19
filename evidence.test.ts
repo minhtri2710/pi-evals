@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { indexSessions, summary, skillStats, toolStats } from "./analytics.ts";
+import { commandStats, indexSessions, lowUseTools, summary, skillStats, toolStats } from "./analytics.ts";
 import { observeTools } from "./evidence.ts";
 import { withStoreAsync } from "./store.ts";
 
@@ -100,12 +100,15 @@ test("rebuild only the derived index, and include matching durable worker stores
     try {
       worker.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, record TEXT)");
       const add = worker.prepare("INSERT INTO entries VALUES(?,?)");
+      add.run(0, JSON.stringify({ id: 0, conversationId: 1, kind: "pi.system", model: [{ role: "system", content: "", timestamp: 0.5, sections: { codemode: "<codemode>\nNamespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:\n- mcp__semble: search\n</codemode>" } }] }));
       add.run(1, JSON.stringify({ id: 1, conversationId: 1, kind: "pi.assistant", model: [{ ...assistant, timestamp: 1, usage: { input: 42 } }] }));
-      add.run(2, JSON.stringify({ id: 2, conversationId: 1, kind: "pi.tool-result", model: [{ ...result, timestamp: 2, nestedCalls: undefined, details: { calls: [{ id: 1, name: "read", status: "error" }] } }] }));
+      add.run(2, JSON.stringify({ id: 2, conversationId: 1, kind: "pi.tool-result", model: [{ ...result, timestamp: 2, nestedCalls: undefined, details: { calls: [{ id: 1, name: "read", status: "error" }, { id: 2, name: "bash", args: JSON.stringify({ command: "sed -n 1p secret.ts" }), status: "ok" }] } }] }));
       assert.equal((await indexSessions(db, root)).indexed, 1);
       assert.equal((await indexSessions(db, root)).indexed, 0);
       assert.equal(summary(db, {}).totals.input, 42);
       assert.deepEqual({ ...db.prepare("SELECT worker, model, tool, outcome FROM facts WHERE layer='nested'").get() }, { worker: "pi-orchestrator", model: "snapshot", tool: "read", outcome: "error" });
+      assert.deepEqual(commandStats(db, {}), [{ command: "sed", count: 1, direct: 0, nested: 1, byWorker: { "pi-orchestrator": 1 } }]);
+      assert.deepEqual(lowUseTools(db, {}, 5).find((row) => row.name === "mcp__semble"), { name: "mcp__semble", kind: "namespace", offered: 1, offeredBy: { "pi-orchestrator": 1 }, discovered: 0, calls: 0 }, "a worker's Code Mode section counts as its host's offer");
     } finally { worker.close(); }
   });
 });

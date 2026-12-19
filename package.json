@@ -7,6 +7,9 @@
     "pi-package"
   ],
   "license": "MIT",
+  "bin": {
+    "pi-evals-tools": "./tools-report.ts"
+  },
   "dependencies": {
     "@earendil-works/gondolin": "0.14.0",
     "@minhtri2710/pi-durable-shared": "latest",

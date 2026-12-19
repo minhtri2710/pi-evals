@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, writeFile, appendFile, unlink } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { test } from "node:test";
-import { formatSummary, indexSessions, sessionStats, summary, toolStats } from "./analytics.ts";
+import { commandStats, formatSummary, indexSessions, lowUseTools, sessionStats, summary, toolStats } from "./analytics.ts";
+import { commandShapes } from "./evidence.ts";
 import { withStore, withStoreAsync } from "./store.ts";
 
 const T0 = Date.parse("2026-12-01T00:00:00.000Z");
@@ -116,5 +119,65 @@ test("malformed lines are skipped and a cancelled pass keeps what it finished", 
     await assert.rejects(withStoreAsync(f.data, (db) => indexSessions(db, f.sessions, controller.signal)));
     assert.equal((await f.index()).indexed, 2);
     withStore(f.data, (db) => assert.equal(summary(db, {}).totals.cost.toFixed(2), "0.85"));
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("pi-evals-tools prints the tool rows of the named tools, numbers and names only", async () => {
+  const f = await fixture();
+  try {
+    const call = (id: string, minute: number, name: string) => ({ type: "message", id, parentId: "c1", timestamp: at(minute), message: { role: "assistant", content: [{ type: "toolCall", id: "call-" + id, name, arguments: { command: "cd /secret && TOKEN=secret git diff --stat 'secret'" } }], provider: "p", model: "m", usage: usage(1, 1, 0), stopReason: "toolUse", timestamp: minute } });
+    const result = (id: string, call: string, minute: number, name: string, isError: boolean) => ({ type: "message", id, parentId: call, timestamp: at(minute), message: { role: "toolResult", toolCallId: "call-" + call, toolName: name, content: [{ type: "text", text: "secret output" }], isError, durationMs: 5, timestamp: minute } });
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(header("s1", "/work/a"), ...base, call("a7", 6, "read"), result("r7", "a7", 7, "read", false), call("a8", 8, "read"), result("r8", "a8", 9, "read", true), call("a9", 10, "bash"), result("r9", "a9", 11, "bash", false)));
+    const { stdout } = await promisify(execFile)(process.execPath, [join(import.meta.dirname, "tools-report.ts"), "--period", "all", "--tools", "read,bash", "--below", "3"], { env: { ...process.env, PI_CODING_AGENT_DIR: join(f.root, "agent"), PI_CODING_AGENT_SESSION_DIR: f.sessions } });
+    assert.doesNotMatch(stdout, /secret/);
+    const report = JSON.parse(stdout);
+    assert.deepEqual(report.rows.map((row: any) => [row.tool, row.layer, row.calls, row.ok, row.errors]), [["bash", "direct", 2, 1, 1], ["read", "direct", 2, 1, 1]]);
+    assert.deepEqual(report.commands, [{ command: "git diff", count: 1, direct: 1, nested: 0, byWorker: { main: 1 } }]);
+    assert.deepEqual(report.lowUse, [{ name: "bash", kind: "tool", offered: 0, offeredBy: {}, discovered: 0, calls: 2 }, { name: "read", kind: "tool", offered: 0, offeredBy: {}, discovered: 0, calls: 2 }]);
+    withStore(join(f.root, "agent", "evals"), (db) => assert.deepEqual(report.rows, toolStats(db, {}).filter((row) => row.tool === "read" || row.tool === "bash"), "the rows are eval_read's view tools rows"));
+    await assert.rejects(promisify(execFile)(process.execPath, [join(import.meta.dirname, "tools-report.ts"), "--tools", ","], { env: { ...process.env, PI_CODING_AGENT_DIR: join(f.root, "agent") } }), (error: any) => error.code === 2);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("command shapes keep program and subcommand names, never arguments, quoted text or heredoc bodies", () => {
+  assert.deepEqual(commandShapes("cd /secret/dir && TOKEN=secret git diff --stat HEAD; sed -n 1,5p secret.ts | head -3"), ["git diff", "sed", "head"]);
+  assert.deepEqual(commandShapes("cat > /tmp/x <<'END'\nrm -rf secret\nEND\nnpx tsc -p . 2>&1; echo \"$(curl https://secret)\" # secret"), ["cat", "npx tsc", "echo"]);
+  assert.deepEqual(commandShapes("if /usr/bin/rg -n 'a b' src; then npm run test; fi; for f in $(ls); do ./Secret.sh; done; git -C /secret log"), ["rg", "npm run", "git"]);
+});
+
+test("bash command shapes from direct and Code Mode calls, and tools offered but rarely called", async () => {
+  const f = await fixture();
+  try {
+    const tool = (name: string) => ({ name, description: "secret description", parameters: { type: "object" } });
+    const section = "<codemode>\nTools scripts can call: read, bash\nNamespaces of tools scripts can call; a namespace is not a tool, api(\"<namespace>\") shows its tools:\n- mcp__semble: secret search description\n- eval: secret analytics\n- swarm (connecting...)\n- background: jobs\n</codemode>";
+    const system = { type: "message", id: "sys", parentId: null, timestamp: at(1), message: { role: "system", content: "secret prompt", sections: { codemode: section }, toolsAdded: [tool("bash"), tool("codemode"), tool("ffgrep"), tool("semble")], timestamp: 1 } };
+    const code = "await api('mcp__semble'); await api({ query: 'secret words', namespace: 'eval' }); await api(secretVar); const a = await tools.bash({ command: 'cd /secret && git diff --stat' }); await tools.ffgrep({ pattern: 'secret' });";
+    const assistant = { type: "message", id: "a1", parentId: "sys", timestamp: at(2), message: { role: "assistant", content: [{ type: "toolCall", id: "b1", name: "bash", arguments: { command: "SECRET=x git status --short | head -3; sleep 2" } }, { type: "toolCall", id: "c1", name: "codemode", arguments: { code } }], provider: "p", model: "m", usage: usage(1, 1, 0), stopReason: "toolUse", timestamp: 2 } };
+    const bash = { type: "message", id: "r1", parentId: "a1", timestamp: at(3), message: { role: "toolResult", toolCallId: "b1", toolName: "bash", content: [{ type: "text", text: "secret output" }], isError: false, timestamp: 3 } };
+    const codemode = { type: "message", id: "r2", parentId: "r1", timestamp: at(4), message: { role: "toolResult", toolCallId: "c1", toolName: "codemode", content: [{ type: "text", text: "secret" }], isError: false, timestamp: 4,
+      details: { calls: [{ id: "c1/1", name: "bash", args: JSON.stringify({ command: "cd /secret && git diff --stat && git diff secret.ts" }), status: "ok" }, { id: "c1/2", name: "ffgrep", args: JSON.stringify({ pattern: "secret" }), status: "ok" }, { id: "c1/3", name: "pi-background-wait", args: "{}", status: "ok" }] } } };
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(header("s1", "/work/a"), system, assistant, bash, codemode));
+    await f.index();
+    withStore(f.data, (db) => {
+      assert.deepEqual(commandStats(db, {}), [
+        { command: "git diff", count: 1, direct: 0, nested: 1, byWorker: { main: 1 } },
+        { command: "git status", count: 1, direct: 1, nested: 0, byWorker: { main: 1 } },
+        { command: "head", count: 1, direct: 1, nested: 0, byWorker: { main: 1 } },
+        { command: "sleep", count: 1, direct: 1, nested: 0, byWorker: { main: 1 } },
+      ]);
+      const main = { main: 1 };
+      assert.deepEqual(lowUseTools(db, {}, 2), [
+        { name: "eval", kind: "namespace", offered: 1, offeredBy: main, discovered: 1, calls: 0 },
+        { name: "mcp__semble", kind: "namespace", offered: 1, offeredBy: main, discovered: 1, calls: 0 },
+        { name: "swarm", kind: "namespace", offered: 1, offeredBy: main, discovered: 0, calls: 0 },
+        { name: "semble", kind: "tool", offered: 1, offeredBy: main, discovered: 0, calls: 0 },
+        { name: "background", kind: "namespace", offered: 1, offeredBy: main, discovered: 0, calls: 1 },
+        { name: "codemode", kind: "tool", offered: 1, offeredBy: main, discovered: 0, calls: 1 },
+        { name: "ffgrep", kind: "tool", offered: 1, offeredBy: main, discovered: 0, calls: 1 },
+        { name: "pi-background-wait", kind: "tool", offered: 0, offeredBy: {}, discovered: 0, calls: 1 },
+      ], "a namespace never called still shows, with whether the model looked it up");
+      assert.equal(sessionStats(db, {}, 1)[0]!.tools, 2, "command and offer facts are not tool calls");
+      assert.doesNotMatch(JSON.stringify(db.prepare("SELECT * FROM facts").all()), /secret/i);
+    });
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
