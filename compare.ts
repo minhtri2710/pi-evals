@@ -12,6 +12,7 @@ export type Group = {
   graded: number;
   errors: number;
   costUsd: number;
+  judgeCostUsd?: number;
   durationMs: number;
   tokens: number;
   turns: number;
@@ -43,8 +44,10 @@ export function compareRuns(db: DatabaseSync, runs: string[]): Group[] {
   const rows = db.prepare(`SELECT run, config, provider || '/' || model AS model, COUNT(*) AS trials, SUM(status = 'passed') AS passed, SUM(status IN ('passed', 'failed')) AS graded, SUM(status IN ('error', 'setup_failed', 'timeout', 'turn_limit')) AS errors, AVG(cost) AS costUsd, AVG(duration_ms) AS durationMs, AVG(input + output + cache_read + cache_write) AS tokens, AVG(turns) AS turns, SUM(cost) AS totalCost, SUM(input + output + cache_read + cache_write) AS totalTokens FROM trials WHERE run IN (${marks}) AND status NOT IN ('budget', 'cancelled') GROUP BY run, config, model ORDER BY run, config`).all(...runs) as (Omit<Group, "scores" | "costPerSuccess" | "tokensPerSuccess"> & { totalCost: number; totalTokens: number })[];
   const detailRows = db.prepare(`SELECT run, config, provider || '/' || model AS model, mode, metrics FROM trials WHERE run IN (${marks}) AND status NOT IN ('budget', 'cancelled')`).all(...runs) as { run: string; config: string; model: string; mode: string | null; metrics: string | null }[];
   const scores = db.prepare(`SELECT t.run AS run, t.config AS config, s.scorer AS scorer, AVG(s.score) AS mean, COUNT(*) AS n FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run IN (${marks}) AND t.status NOT IN ('budget', 'cancelled') GROUP BY t.run, t.config, s.scorer`).all(...runs) as { run: string; config: string; scorer: string; mean: number; n: number }[];
+  const judgeCosts = db.prepare(`SELECT t.run AS run, t.config AS config, t.provider || '/' || t.model AS model, SUM(s.cost) AS judgeCostUsd FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run IN (${marks}) AND t.status NOT IN ('budget', 'cancelled') GROUP BY t.run, t.config, model`).all(...runs) as { run: string; config: string; model: string; judgeCostUsd: number }[];
   return rows.map(({ totalCost, totalTokens, ...row }) => {
     const details = detailRows.filter((item) => item.run === row.run && item.config === row.config && item.model === row.model);
+    const judgeCostUsd = judgeCosts.find((item) => item.run === row.run && item.config === row.config && item.model === row.model)?.judgeCostUsd;
     const modes = new Set(details.map((item) => item.mode).filter((mode): mode is string => typeof mode === "string" && mode.length > 0));
     const parsed: Partial<TrialMetrics>[] = [];
     for (const item of details) {
@@ -64,6 +67,7 @@ export function compareRuns(db: DatabaseSync, runs: string[]): Group[] {
     const meanIdleMs = mean(parsed.map((item) => item.idleMs).filter(finite));
     return {
       ...row,
+      ...(judgeCostUsd !== undefined ? { judgeCostUsd } : {}),
       ...(modes.size === 1 ? { mode: [...modes][0]! } : {}),
       ...(row.passed > 0 ? { costPerSuccess: totalCost / row.passed, tokensPerSuccess: totalTokens / row.passed } : {}),
       ...(falseCompletions !== undefined ? { falseCompletions, falseCompletionRate } : {}),
@@ -109,7 +113,7 @@ export function formatComparison(groups: Group[]) {
     const extra = metricsLine(group);
     return [
       `${group.run} · ${group.config} (${group.model}${group.mode ? ` · ${group.mode}` : ""})`,
-      `  trials ${group.trials} · pass ${pct(rate(group))} (${group.passed}/${group.graded}) · errors ${group.errors} · ${money(group.costUsd)}/trial · ${(group.durationMs / 1000).toFixed(0)}s/trial · ${compact(group.tokens)} tokens/trial · ${group.turns.toFixed(1)} turns/trial${group.costPerSuccess !== undefined && group.tokensPerSuccess !== undefined ? ` · ${money(group.costPerSuccess)}/pass · ${compact(group.tokensPerSuccess)} tokens/pass` : ""}`,
+      `  trials ${group.trials} · pass ${pct(rate(group))} (${group.passed}/${group.graded}) · errors ${group.errors} · ${money(group.costUsd)}/trial${group.judgeCostUsd && group.judgeCostUsd > 0 ? ` + judge ${money(group.judgeCostUsd)}` : ""} · ${(group.durationMs / 1000).toFixed(0)}s/trial · ${compact(group.tokens)} tokens/trial · ${group.turns.toFixed(1)} turns/trial${group.costPerSuccess !== undefined && group.tokensPerSuccess !== undefined ? ` · ${money(group.costPerSuccess)}/pass · ${compact(group.tokensPerSuccess)} tokens/pass` : ""}`,
       ...(extra ? [extra] : []),
       ...scorers.map((scorer) => `  ${scorer}: ${group.scores[scorer] ? `${group.scores[scorer]!.mean.toFixed(2)}/10 (n=${group.scores[scorer]!.n})` : "-"}`),
     ].join("\n");

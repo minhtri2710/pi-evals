@@ -68,3 +68,39 @@ test("compareRuns aggregates and formats §7 swarm metrics when present", async 
     });
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("compareRuns sums judgeCostUsd over scored trials and formatComparison prints + judge $X when positive", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "evals-cmp-judge-"));
+  try {
+    withStore(dir, (db) => {
+      db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES ('r3', 's', 'done', 1, 1, '{}')").run();
+      const insertTrial = db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, duration_ms, turns, input, output, cache_read, cache_write, cost, tool_calls, tool_errors, checks) VALUES (?, 'r3', ?, 'sha', ?, 'p', 'm', 1, 'passed', 1000, 2, 100, 100, 0, 0, 0.5, 1, 0, '[]')");
+      const insertScore = db.prepare("INSERT INTO scores (id, created, target, scorer, judge, score, rationale, findings, cost) VALUES (?, 1, ?, 'quality', 'j', 8, 'ok', '[]', ?)");
+      insertTrial.run("t1", "k1", "paid");
+      insertTrial.run("t2", "k2", "paid");
+      insertTrial.run("t3", "k3", "free");
+      insertTrial.run("t4", "k4", "unscored");
+      insertScore.run("s1", "trial:t1", 0.25);
+      insertScore.run("s2", "trial:t2", 0.50);
+      insertScore.run("s3", "trial:t3", 0);
+      // Cancelled trial score must be excluded from judgeCostUsd.
+      insertTrial.run("t5", "k5", "paid");
+      db.prepare("UPDATE trials SET status = 'cancelled' WHERE id = 't5'").run();
+      insertScore.run("s4", "trial:t5", 9.99);
+
+      const groups = compareRuns(db, ["r3"]);
+      const paid = groups.find((g) => g.config === "paid")!;
+      const free = groups.find((g) => g.config === "free")!;
+      const unscored = groups.find((g) => g.config === "unscored")!;
+      assert.equal(paid.judgeCostUsd, 0.75);
+      assert.equal(free.judgeCostUsd, 0);
+      assert.equal(unscored.judgeCostUsd, undefined);
+
+      const text = formatComparison(groups);
+      const block = (config: string) => text.split("\n\n").find((part) => part.startsWith(`r3 · ${config} (`))!;
+      assert.match(block("paid"), /\$0\.50\/trial \+ judge \$0\.75 ·/);
+      assert.doesNotMatch(block("free"), /\+ judge/);
+      assert.doesNotMatch(block("unscored"), /\+ judge/);
+    });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
