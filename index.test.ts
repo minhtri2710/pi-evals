@@ -65,7 +65,7 @@ test("dashboard command scopes the snapshot and navigates layer, latency and ski
     e.ctx.ui.notify = (msg: string) => notices.push(msg);
     let screen: any, closed = false;
     e.ctx.ui.custom = (factory: Function) => {
-      screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, s: string) => s }, { matches: (d: string, key: string) => key === "tui.select." + d }, () => { closed = true; });
+      screen = factory({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_: string, s: string) => s, bg: (_: string, s: string) => s, bold: (s: string) => s }, { matches: (d: string, key: string) => key === "tui.select." + d }, () => { closed = true; });
     };
     const show = () => screen.render(100).join("\n");
     await e.commands.evals.handler("dashboard all 測試 project", e.ctx);

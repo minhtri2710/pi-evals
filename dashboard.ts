@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Key, matchesKey, replaceControlCharacters, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Key, matchesKey, replaceControlCharacters, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { paneFrame } from "@minhtri2710/pi-durable-shared/pane-frame";
 import { compact, money, ms, rate, skillStats, summary, toolReports, type Group, type Filter, type UsageRow } from "./analytics.ts";
 
 type Row = { label: string; value: number; detail: string };
@@ -34,8 +35,17 @@ export function snapshot(db: DatabaseSync, filter: Filter) {
 export async function dashboard(ctx: ExtensionContext, { pages, headline }: ReturnType<typeof snapshot>, scope: string) {
   await ctx.ui.custom<void>((tui, theme, keys, done) => {
     let tab = 0, index = 0;
-    const height = () => Math.max(1, Math.min(16, tui.terminal.rows - 10));
+    const height = () => Math.max(1, Math.min(16, tui.terminal.rows - 11));
     const peaks = pages.map(page => page.rows.reduce((max, r) => Math.max(max, r.value), 1));
+    const GAP = "  ", MORE = "… ";
+    // Every tab title, the active one accented; tabs before it drop off (marked "…") until it fits, the row cuts the rest.
+    const tabBar = (room: number) => {
+      const span = (from: number) => (from ? visibleWidth(MORE) : 0) + pages.slice(from, tab + 1).reduce((sum, page) => sum + visibleWidth(page.title) + GAP.length, -GAP.length);
+      let first = 0;
+      while (first < tab && span(first) > room) first++;
+      const titles = pages.slice(first).map((page, i) => i + first === tab ? theme.bold(theme.fg("accent", page.title)) : theme.fg("dim", page.title));
+      return (first ? theme.fg("dim", MORE) : "") + titles.join(GAP);
+    };
     return {
       capturesViewportInput: true,
       invalidate() {},
@@ -54,19 +64,22 @@ export async function dashboard(ctx: ExtensionContext, { pages, headline }: Retu
       },
       render(width) {
         if (width < 1) return [];
-        const { title, unit, rows } = pages[tab], selected = rows[index];
-        const lines = [theme.fg("accent", "Pi evals · " + replaceControlCharacters(scope)), headline,
-          theme.fg("accent", `${title} · ${unit}   ${selected ? index + 1 : 0}/${rows.length}   [${tab + 1}/${pages.length}]`)];
-        const start = Math.floor(index / height()) * height(), size = Math.min(18, Math.floor(width / 5));
+        const { unit, rows } = pages[tab], selected = rows[index];
+        const frame = paneFrame(width, theme), { inner } = frame;
+        const lines = [frame.top("Pi evals · " + replaceControlCharacters(scope)), frame.row(headline), frame.row(tabBar(inner)),
+          frame.rule(`${unit} · ${selected ? index + 1 : 0}/${rows.length}`)];
+        const start = Math.floor(index / height()) * height(), size = Math.min(18, Math.floor(inner / 5));
         for (const [i, row] of rows.slice(start, start + height()).entries()) {
           const bar = "▇".repeat(row.value ? Math.max(1, Math.round(size * row.value / peaks[tab])) : 0).padEnd(size);
           const current = i + start === index;
           const line = (current ? "› " : "  ") + compact(row.value).padStart(6) + " " + bar + "  " + replaceControlCharacters(row.label);
-          lines.push(current ? theme.fg("accent", line) : line);
+          lines.push(current ? frame.row(theme.fg("accent", line), { selected: true }) : frame.row(line));
         }
-        if (!selected) lines.push("No recorded " + unit + " in this scope.");
-        else lines.push(...wrapTextWithAnsi(replaceControlCharacters(selected.label + " · " + selected.detail), Math.max(width, 4)).slice(0, 4));
-        lines.push(theme.fg("dim", "←/→ Tab: view · ↑/↓: detail · PgUp/PgDn · Esc: close"));
+        lines.push(frame.rule());
+        if (!selected) lines.push(frame.row("No recorded " + unit + " in this scope."));
+        else lines.push(...wrapTextWithAnsi(replaceControlCharacters(selected.label + " · " + selected.detail), inner).slice(0, 4).map(line => frame.row(line)));
+        lines.push(frame.row(theme.fg("dim", "←/→ Tab: view · ↑/↓: detail · PgUp/PgDn · Esc: close")), frame.bottom());
+        // The frame is exactly `width` from 5 columns up; narrower, its lines are cut.
         return lines.map(line => truncateToWidth(line, width));
       },
     };
