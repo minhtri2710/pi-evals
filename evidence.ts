@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { readDurableStore } from "@minhtri2710/pi-durable-shared/durable-store";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Fact } from "./analytics.ts";
 
@@ -265,14 +265,11 @@ export function workerPaths(path: string, id: string, files: Map<string, string>
 }
 
 export function workerFacts(file: string, worker: string, facts: Fact[], signal?: AbortSignal) {
-  const db = new DatabaseSync(file, { readOnly: true });
-  try {
+  readDurableStore(file, (store) => {
     const conversations = new Map<number, ReturnType<typeof toolEvidence>>();
-    db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entries'").get()) return;
-    for (const row of db.prepare("SELECT record FROM entries ORDER BY id").iterate()) {
+    for (const record of store.entries() ?? []) {
       signal?.throwIfAborted();
-      const e = JSON.parse(String(row.record));
+      const e = JSON.parse(record);
       if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant" && e.kind !== "pi.system") continue;
       const message = e.model?.[0];
       if (!Number.isFinite(message?.timestamp)) continue;
@@ -280,5 +277,5 @@ export function workerFacts(file: string, worker: string, facts: Fact[], signal?
       if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, worker));
       observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, message.timestamp);
     }
-  } finally { db.close(); }
+  });
 }

@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { DatabaseSync } from "node:sqlite";
+import { readDurableStore } from "@minhtri2710/pi-durable-shared/durable-store";
 
 export type TrialMetrics = {
   falseCompletion: boolean;
@@ -36,81 +36,8 @@ export type TrialMetricsInput = {
   session?: Partial<SessionMetrics>;
 };
 
-const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RESERVED_AUTHORS = new Set(["", "coordinator", "monitor", "user", "all"]);
 const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-const isContainer = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === "object";
-const safeSeg = (seg: unknown): seg is string | number => (typeof seg === "string" && !RESERVED_KEYS.has(seg)) || (typeof seg === "number" && Number.isInteger(seg) && seg >= 0);
-
-function defineProp(target: Record<string, unknown> | unknown[], key: string | number, value: unknown) {
-  Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
-}
-
-/** Applies @earendil-works/chord/delta revision ops safely to a freshly parsed JSON document. */
-function applyDelta(root: unknown, ops: unknown): unknown {
-  if (!Array.isArray(ops)) return root;
-  let current = root;
-  for (const op of ops) {
-    if (!Array.isArray(op) || !op.length) continue;
-    const verb = op[0];
-    if (verb === "r") { current = op[1]; continue; }
-    const path = op[1];
-    if (!Array.isArray(path) || !path.every(safeSeg)) continue;
-    if (verb === "p" || verb === "m") {
-      let target: unknown = current;
-      for (const seg of path) target = isContainer(target) && Object.hasOwn(target, seg) ? (target as any)[seg] : undefined;
-      if (!Array.isArray(target)) continue;
-      if (verb === "p" && Number.isInteger(op[2]) && Number.isInteger(op[3]) && Array.isArray(op[4])) {
-        target.splice(op[2], op[3], ...op[4]);
-      } else if (verb === "m" && Array.isArray(op[2]) && op[2].length === target.length) {
-        const copy = [...target];
-        for (let i = 0; i < op[2].length; i++) target[i] = copy[op[2][i]];
-      }
-      continue;
-    }
-    if (!path.length) continue;
-    let parent: unknown = current;
-    for (let i = 0; i < path.length - 1; i++) {
-      const seg = path[i]!;
-      parent = isContainer(parent) && Object.hasOwn(parent, seg) ? (parent as any)[seg] : undefined;
-    }
-    if (!isContainer(parent)) continue;
-    const key = path[path.length - 1]!;
-    if (verb === "s") {
-      defineProp(parent, key, op[2]);
-    } else if (verb === "d") {
-      if (Array.isArray(parent) && typeof key === "number") parent.splice(key, 1);
-      else if (!Array.isArray(parent) && typeof key === "string") Reflect.deleteProperty(parent, key);
-    } else if (verb === "a" && typeof op[2] === "string" && Object.hasOwn(parent, key) && typeof (parent as any)[key] === "string") {
-      defineProp(parent, key, `${(parent as any)[key]}${op[2]}`);
-    } else if (verb === "t" && Number.isInteger(op[2]) && op[2] >= 0 && Object.hasOwn(parent, key) && typeof (parent as any)[key] === "string") {
-      defineProp(parent, key, (parent as any)[key].slice(op[2]));
-    }
-  }
-  return current;
-}
-
-function readDurableDocs(db: DatabaseSync, kind: string): Record<string, unknown>[] {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='documents'").get()) return [];
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='document_revisions'").get()) return [];
-  const rows = db.prepare("SELECT id FROM documents WHERE kind = ? AND retired_at IS NULL ORDER BY id").all(kind) as { id: number }[];
-  const out: Record<string, unknown>[] = [];
-  for (const { id } of rows) {
-    try {
-      const base = db.prepare("SELECT seq, version, content FROM document_revisions WHERE document_id = ? AND kind = 'base' ORDER BY seq DESC LIMIT 1").get(id) as { seq: number; version: number; content: string } | undefined;
-      if (!base) continue;
-      let value: unknown = JSON.parse(base.content);
-      const deltas = db.prepare("SELECT version, content FROM document_revisions WHERE document_id = ? AND kind = 'delta' AND seq > ? ORDER BY seq").all(id, base.seq) as { version: number; content: string }[];
-      let valid = true;
-      for (const delta of deltas) {
-        if (delta.version !== base.version) { valid = false; break; }
-        value = applyDelta(value, JSON.parse(delta.content));
-      }
-      if (valid && value && typeof value === "object" && !Array.isArray(value)) out.push(value as Record<string, unknown>);
-    } catch { /* ignore unreadable document revision */ }
-  }
-  return out;
-}
 
 const normalizePath = (value: string) => value.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
 const pathsOverlap = (a: string, b: string) => {
@@ -265,13 +192,12 @@ function analyzeTeamworkDoc(doc: Record<string, unknown>) {
   return { duplicateWork, usefulHandoffs, gateNotes, idleMs };
 }
 
-function countDuplicateFailingCalls(db: DatabaseSync): number {
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entries'").get()) return 0;
+function countDuplicateFailingCalls(records: Iterable<string>): number {
   const openCalls = new Map<string, string>();
   const failingCounts = new Map<string, number>();
-  for (const row of db.prepare("SELECT record FROM entries ORDER BY id").iterate() as Iterable<{ record: unknown }>) {
+  for (const record of records) {
     let entry: any;
-    try { entry = JSON.parse(String(row.record)); } catch { continue; }
+    try { entry = JSON.parse(record); } catch { continue; }
     const message = entry?.model?.[0];
     if (!message || typeof message !== "object") continue;
     const conv = String(entry.conversationId ?? "");
@@ -359,40 +285,39 @@ export async function collectSessionMetrics(sessionDir: string): Promise<Session
   let sawEntries = false;
 
   for (const file of sqlite) {
-    let db: DatabaseSync | undefined;
     try {
-      db = new DatabaseSync(file, { readOnly: true });
-      db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=1000;");
-      for (const doc of readDurableDocs(db, "swarm.state")) {
-        sawBoard = true;
-        const res = analyzeSwarmDoc(doc);
-        fixRounds += res.fixRounds;
-        usefulHandoffs += res.usefulHandoffs;
-        duplicateWork += res.duplicateWork;
-        if (res.idleMs !== undefined) swarmIdleMs = (swarmIdleMs ?? 0) + res.idleMs;
-      }
-      for (const doc of readDurableDocs(db, "teamwork.workflows")) {
-        sawBoard = true;
-        const res = analyzeTeamworkDoc(doc);
-        usefulHandoffs += res.usefulHandoffs;
-        duplicateWork += res.duplicateWork;
-        gateNotes += res.gateNotes;
-        if (res.idleMs !== undefined) teamworkIdleMs = (teamworkIdleMs ?? 0) + res.idleMs;
-      }
-      for (const doc of readDurableDocs(db, "teamwork.gates.rounds")) {
-        sawBoard = true;
-        gateDocRounds += num(doc.rounds);
-      }
-      for (const doc of readDurableDocs(db, "teamwork.gates.fixes")) {
-        sawBoard = true;
-        gateDocRounds += num(doc.fixes);
-      }
-      if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entries'").get()) {
-        sawEntries = true;
-        dupFailingCalls += countDuplicateFailingCalls(db);
-      }
+      readDurableStore(file, (db) => {
+        for (const doc of db.documents("swarm.state")) {
+          sawBoard = true;
+          const res = analyzeSwarmDoc(doc);
+          fixRounds += res.fixRounds;
+          usefulHandoffs += res.usefulHandoffs;
+          duplicateWork += res.duplicateWork;
+          if (res.idleMs !== undefined) swarmIdleMs = (swarmIdleMs ?? 0) + res.idleMs;
+        }
+        for (const doc of db.documents("teamwork.workflows")) {
+          sawBoard = true;
+          const res = analyzeTeamworkDoc(doc);
+          usefulHandoffs += res.usefulHandoffs;
+          duplicateWork += res.duplicateWork;
+          gateNotes += res.gateNotes;
+          if (res.idleMs !== undefined) teamworkIdleMs = (teamworkIdleMs ?? 0) + res.idleMs;
+        }
+        for (const doc of db.documents("teamwork.gates.rounds")) {
+          sawBoard = true;
+          gateDocRounds += num(doc.rounds);
+        }
+        for (const doc of db.documents("teamwork.gates.fixes")) {
+          sawBoard = true;
+          gateDocRounds += num(doc.fixes);
+        }
+        const records = db.entries();
+        if (records) {
+          sawEntries = true;
+          dupFailingCalls += countDuplicateFailingCalls(records);
+        }
+      });
     } catch { /* ignore missing or corrupt SQLite file */ }
-    finally { try { db?.close(); } catch {} }
   }
 
   const out: SessionMetrics = { workerTokens, workerCostUsd, workerInput, workerOutput, workerCacheRead, workerCacheWrite };
