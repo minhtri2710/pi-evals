@@ -1,13 +1,14 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultResourceLoader, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, DefaultPackageManager, DefaultResourceLoader, getAgentDir, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { budgetedStream, capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, EMPTY_LOADER, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "@minhtri2710/pi-durable-shared/sandbox";
 import { confinedTool } from "@minhtri2710/pi-durable-shared/workspace-tools";
 import type { BenchMode, Config, Scorer, Suite, Task } from "./definitions.ts";
@@ -31,15 +32,58 @@ export type BenchDeps = {
   onProgress?: (line: string) => void;
   /** Custom resource loader for non-solo modes (used by deterministic unit tests). */
   loadResourceLoader?: (cwd: string, agentDir: string, config: Config, task: Task) => Promise<ResourceLoader> | ResourceLoader;
+  /** Host Pi agent directory used to discover installed extensions for non-solo benchmark modes; defaults to getAgentDir(). */
+  agentDir?: string;
 };
 
 const modeOf = (config: Config): BenchMode => config.mode ?? "solo";
-function resolveExtensions(config: Config): string[] {
+export type ResolveExtensionOptions = { agentDir?: string; env?: NodeJS.ProcessEnv; siblingRoot?: string };
+
+const modePackage = (mode: Exclude<BenchMode, "solo">) => mode === "teamwork" ? "pi-teamwork" : "pi-swarm";
+const modeEnvVar = (mode: Exclude<BenchMode, "solo">) => mode === "teamwork" ? "PI_EVALS_TEAMWORK_EXTENSION" : "PI_EVALS_SWARM_EXTENSION";
+
+function packageNameOf(root: string | undefined): string | undefined {
+  if (!root) return undefined;
+  try {
+    const parsed = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { name?: unknown };
+    return typeof parsed.name === "string" ? parsed.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function matchesPackage(resource: { path: string; metadata: { packageRoot?: string } }, pkgName: string): boolean {
+  const name = packageNameOf(resource.metadata.packageRoot);
+  if (name === pkgName || name?.endsWith(`/${pkgName}`)) return true;
+  if (resource.metadata.packageRoot && basename(resource.metadata.packageRoot) === pkgName) return true;
+  const file = basename(resource.path);
+  if (/^index\.[jt]s$/.test(file) && basename(dirname(resource.path)) === pkgName) return true;
+  return file === `${pkgName}.ts` || file === `${pkgName}.js`;
+}
+
+async function discoverInstalledExtension(pkgName: string, hostAgentDir: string): Promise<string | undefined> {
+  if (!existsSync(hostAgentDir)) return undefined;
+  try {
+    const settingsManager = SettingsManager.create(hostAgentDir, hostAgentDir, { projectTrusted: false });
+    const resolved = await new DefaultPackageManager({ cwd: hostAgentDir, agentDir: hostAgentDir, settingsManager, commandOutput: "capture" }).resolve(async () => "skip");
+    const candidates = resolved.extensions.filter((resource) => existsSync(resource.path) && matchesPackage(resource, pkgName));
+    return (candidates.find((resource) => resource.enabled) ?? candidates[0])?.path;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveExtensions(config: Config, options: ResolveExtensionOptions = {}): Promise<string[]> {
   const mode = modeOf(config);
   if (mode === "solo") return [];
   if (config.extensions !== undefined) return config.extensions;
-  const rel = mode === "teamwork" ? "../pi-teamwork/index.ts" : "../pi-swarm/index.ts";
-  return [fileURLToPath(new URL(rel, import.meta.url))];
+  const envVal = (options.env ?? process.env)[modeEnvVar(mode)]?.trim();
+  if (envVal) return [envVal];
+  const pkgName = modePackage(mode);
+  const discovered = await discoverInstalledExtension(pkgName, options.agentDir ?? getAgentDir());
+  if (discovered) return [discovered];
+  const sibling = join(options.siblingRoot ?? fileURLToPath(new URL("..", import.meta.url)), pkgName, "index.ts");
+  return existsSync(sibling) ? [sibling] : [];
 }
 function modeInstructions(config: Config): string {
   const mode = modeOf(config);
@@ -54,7 +98,7 @@ function modeInstructions(config: Config): string {
 }
 
 /** Runs active in this process, by id; process-wide so a /reload keeps the handle that cancels them. */
-const active: Map<string, AbortController> = ((globalThis as any)[Symbol.for("pi-evals.active")] ??= new Map());
+const active = processState("pi-evals.active", () => new Map<string, AbortController>());
 export const activeRuns = () => [...active.keys()];
 export function cancelRun(id: string) {
   const controller = active.get(id);
@@ -72,7 +116,7 @@ const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
  * judge exists with credentials and, unless the suite allows otherwise, has a catalog price (the budget is enforced on
  * prices), every scorer has a judge, every task's repository holds its commit, and commands can be confined on this host.
  */
-export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Scorer[], signal?: AbortSignal) {
+export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Scorer[], signal?: AbortSignal, options?: { agentDir?: string; siblingRoot?: string; skipAutoExtensionCheck?: boolean }) {
   const problems: string[] = [];
   const need = async (spec: string, role: string) => {
     const model = runtimeModel(runtime, spec);
@@ -84,9 +128,12 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
     await need(config.model, `config ${config.name}`);
     if (config.verifierModel) await need(config.verifierModel, `verifier of config ${config.name}`);
     const mode = modeOf(config);
-    if (mode !== "solo") {
-      const exts = resolveExtensions(config);
-      if (!exts.length) problems.push(`config ${config.name}: mode ${mode} requires at least one extension`);
+    if (mode !== "solo" && (config.extensions !== undefined || !options?.skipAutoExtensionCheck)) {
+      const exts = await resolveExtensions(config, { agentDir: options?.agentDir, siblingRoot: options?.siblingRoot });
+      if (!exts.length) {
+        if (config.extensions !== undefined) problems.push(`config ${config.name}: mode ${mode} requires at least one extension`);
+        else problems.push(`config ${config.name}: mode ${mode} could not locate ${modePackage(mode)}; install it in Pi, set config.extensions, or set ${modeEnvVar(mode)}`);
+      }
       for (const ext of exts) if (!existsSync(ext)) problems.push(`config ${config.name}: extension ${ext} does not exist`);
     }
   }
@@ -137,7 +184,7 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   const progress = (line: string) => deps.onProgress?.(`${id} ${line}`);
   try {
     withStore(deps.dataDir, (db) => db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES (?, ?, 'running', ?, ?, ?)").run(id, suite.name, Date.now(), process.pid, JSON.stringify({ suite, scorers: scorers.map((scorer) => scorer.name) })));
-    await preflight(deps.runtime, suite, scorers, signal);
+    await preflight(deps.runtime, suite, scorers, signal, { agentDir: deps.agentDir, skipAutoExtensionCheck: Boolean(deps.loadResourceLoader) });
     const plan = suite.tasks.flatMap((task) => suite.configs.flatMap((config) => Array.from({ length: suite.repetitions }, (_, rep) => ({ task, config, rep: rep + 1 }))));
     for (const [index, item] of plan.entries()) {
       if (signal.aborted) { status = "cancelled"; break; }
@@ -205,7 +252,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
             noPromptTemplates: true,
             noThemes: true,
             noContextFiles: true,
-            additionalExtensionPaths: resolveExtensions(config),
+            additionalExtensionPaths: await resolveExtensions(config, { agentDir: deps.agentDir }),
             appendSystemPrompt: [modeInstructions(config)],
           });
           await defaultLoader.reload();

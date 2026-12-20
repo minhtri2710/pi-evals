@@ -12,7 +12,7 @@ import { type AssistantMessage, calculateCost, createAssistantMessageEventStream
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { createExtensionRuntime, ModelRuntime, type ResourceLoader } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { activeRuns, cancelRun, runBenchmark } from "./bench.ts";
+import { activeRuns, cancelRun, preflight, resolveExtensions, runBenchmark } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import type { Scorer, Suite, Task } from "./definitions.ts";
 import { withStore } from "./store.ts";
@@ -397,4 +397,53 @@ test("non-solo mode loads extension tools via loadResourceLoader, collects worke
       assert.match(formatComparison([group!]), /metrics: false-done 0 \(0%\).*fix 1\.0 · handoffs 1\.0.*idle 2\.0s/);
     });
   } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("resolveExtensions prefers explicit config, then env, then Pi-installed packages, then sibling fallback", async () => {
+  const root = await mkdtemp(join(tmpdir(), "evals-resolve-"));
+  try {
+    const emptyDir = join(root, "empty");
+    const agentDir = join(root, "agent");
+    const installedPkg = join(root, "installed-swarm");
+    const siblingRoot = join(root, "siblings");
+    const siblingTeamwork = join(siblingRoot, "pi-teamwork");
+    await Promise.all([mkdir(emptyDir), mkdir(agentDir), mkdir(installedPkg), mkdir(siblingTeamwork, { recursive: true })]);
+    const installedEntry = join(installedPkg, "index.ts");
+    const siblingEntry = join(siblingTeamwork, "index.ts");
+    await writeFile(join(installedPkg, "package.json"), JSON.stringify({ name: "pi-swarm", pi: { extensions: ["./index.ts"] } }));
+    await writeFile(installedEntry, "export default () => {};\n");
+    await writeFile(siblingEntry, "export default () => {};\n");
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ packages: [installedPkg] }));
+
+    assert.deepEqual(await resolveExtensions({ name: "s", model: "faux/a", thinking: "off", mode: "solo" }, { agentDir, siblingRoot }), []);
+    assert.deepEqual(await resolveExtensions({ name: "x", model: "faux/a", thinking: "off", mode: "swarm", extensions: ["/custom/ext.ts"] }, { env: { PI_EVALS_SWARM_EXTENSION: "/env/ext.ts" }, agentDir, siblingRoot }), ["/custom/ext.ts"]);
+    assert.deepEqual(await resolveExtensions({ name: "e", model: "faux/a", thinking: "off", mode: "teamwork" }, { env: { PI_EVALS_TEAMWORK_EXTENSION: "/env/teamwork.ts" }, agentDir, siblingRoot }), ["/env/teamwork.ts"]);
+    assert.deepEqual(await resolveExtensions({ name: "p", model: "faux/a", thinking: "off", mode: "swarm" }, { env: {}, agentDir, siblingRoot }), [installedEntry]);
+    assert.deepEqual(await resolveExtensions({ name: "f", model: "faux/a", thinking: "off", mode: "teamwork" }, { env: {}, agentDir: emptyDir, siblingRoot }), [siblingEntry]);
+    assert.deepEqual(await resolveExtensions({ name: "m", model: "faux/a", thinking: "off", mode: "swarm" }, { env: {}, agentDir: emptyDir, siblingRoot: emptyDir }), []);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("preflight reports a clear error when auto-discovered extension is missing everywhere", async () => {
+  const s = await setup();
+  const emptyDir = await mkdtemp(join(tmpdir(), "evals-empty-"));
+  const runner = process.env.GONDOLIN_KRUN_RUNNER;
+  const prevSwarmEnv = process.env.PI_EVALS_SWARM_EXTENSION;
+  process.env.GONDOLIN_KRUN_RUNNER = "/nonexistent/gondolin-krun-runner";
+  delete process.env.PI_EVALS_SWARM_EXTENSION;
+  try {
+    await assert.rejects(
+      preflight(s.runtime, suite([task(s.repo, s.first)], { configs: [{ name: "sw", model: "faux/a", thinking: "off", mode: "swarm" }] }), [], undefined, { agentDir: emptyDir, siblingRoot: emptyDir }),
+      /could not locate pi-swarm; install it in Pi, set config\.extensions, or set PI_EVALS_SWARM_EXTENSION/,
+    );
+    await assert.rejects(
+      preflight(s.runtime, suite([task(s.repo, s.first)], { configs: [{ name: "empty", model: "faux/a", thinking: "off", mode: "swarm", extensions: [] }] }), [], undefined, { agentDir: emptyDir, siblingRoot: emptyDir }),
+      /mode swarm requires at least one extension/,
+    );
+  } finally {
+    if (runner === undefined) delete process.env.GONDOLIN_KRUN_RUNNER; else process.env.GONDOLIN_KRUN_RUNNER = runner;
+    if (prevSwarmEnv === undefined) delete process.env.PI_EVALS_SWARM_EXTENSION; else process.env.PI_EVALS_SWARM_EXTENSION = prevSwarmEnv;
+    await rm(emptyDir, { recursive: true, force: true });
+    await rm(s.root, { recursive: true, force: true });
+  }
 });
