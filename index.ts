@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
@@ -171,7 +171,7 @@ export default function (pi: ExtensionAPI) {
 
   async function benchmark(params: { suite: string }, ctx: ExtensionContext, signal?: AbortSignal, onUpdate?: (line: string) => void) {
     const { suite, scorers } = await loadSuite(evalsDir(), params.suite);
-    const runtime = await bridgeRuntime(ctx.modelRegistry);
+    const runtime = await bridgeRuntime(ModelRuntime, ctx.modelRegistry);
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
     await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"));

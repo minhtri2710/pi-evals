@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { createAgentSession, DefaultPackageManager, DefaultResourceLoader, getAgentDir, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, createExtensionRuntime, DefaultPackageManager, DefaultResourceLoader, getAgentDir, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { budgetedStream, capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
-import { addUsage, EMPTY_LOADER, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { addUsage, emptyLoader, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "@minhtri2710/pi-durable-shared/sandbox";
-import { confinedTool } from "@minhtri2710/pi-durable-shared/workspace-tools";
+import { confinedTool, type PiToolBuilders } from "@minhtri2710/pi-durable-shared/workspace-tools";
 import type { BenchMode, Config, Scorer, Suite, Task } from "./definitions.ts";
 import { digest, judge, type Complete } from "./judge.ts";
 import { collectSessionMetrics, computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
@@ -35,6 +35,8 @@ export type BenchDeps = {
   /** Host Pi agent directory used to discover installed extensions for non-solo benchmark modes; defaults to getAgentDir(). */
   agentDir?: string;
 };
+
+const TOOL_BUILDERS: PiToolBuilders = { createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition };
 
 const modeOf = (config: Config): BenchMode => config.mode ?? "solo";
 export type ResolveExtensionOptions = { agentDir?: string; env?: NodeJS.ProcessEnv; siblingRoot?: string };
@@ -236,7 +238,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
     if (!status) {
       const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: "off" } as Parameters<typeof SettingsManager.inMemory>[0]);
       const agentBox = new Sandbox(ws, { network: false });
-      let resourceLoader: ResourceLoader = EMPTY_LOADER;
+      let resourceLoader: ResourceLoader = emptyLoader(createExtensionRuntime);
       let sessionManager: SessionManager;
       if (nonSolo) {
         await mkdir(sessionDir, { recursive: true });
@@ -263,7 +265,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
       }
       const extensionTools = nonSolo ? new Set(resourceLoader.getExtensions().extensions.flatMap((ext) => [...ext.tools.keys()])) : new Set<string>();
       const sessionTools = nonSolo ? [...new Set([...task.tools, ...extensionTools])] : task.tools;
-      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader, tools: sessionTools, customTools: task.tools.map((name) => confinedTool(name, agentBox)), sessionManager, settingsManager });
+      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader, tools: sessionTools, customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)), sessionManager, settingsManager });
       const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name) && !extensionTools.has(name));
       if (extra.length) { session.dispose(); await agentBox.close(); throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`); }
       const halt = (reason: TrialStatus) => { stop ??= reason; void session.abort(); };
