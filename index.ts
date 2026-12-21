@@ -6,6 +6,7 @@ import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, Mode
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { activeRuns, cancelRun, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
@@ -174,8 +175,8 @@ export default function (pi: ExtensionAPI) {
     const judges = picked.map((scorer) => {
       const spec = params.judge ?? scorer.judge ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
       if (!spec) throw new Error(`scorer ${scorer.name} has no judge and the session has no model`);
-      const slash = spec.indexOf("/");
-      const model = slash > 0 ? ctx.modelRegistry.find(spec.slice(0, slash), spec.slice(slash + 1)) : undefined;
+      const parsed = parseModel(spec);
+      const model = parsed ? ctx.modelRegistry.find(parsed.provider, parsed.modelId) : undefined;
       if (!model) throw new Error(`judge model ${spec} is not known`);
       return { scorer, model: model as Model<Api> };
     });
