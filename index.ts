@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
 import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
@@ -20,8 +21,13 @@ const UNIT = { h: 3_600_000, d: 86_400_000, w: 604_800_000 } as const;
 const MAX_LIMIT = 200;
 
 export const evalsDir = () => join(getAgentDir(), "evals");
+const expandTilde = (path: string) => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 /** Where Pi keeps session files: the same order Pi resolves it (environment, then the sessionDir setting, then the agent dir). */
-export const sessionsRoot = (settings: { sessionDir?: unknown }) => process.env.PI_CODING_AGENT_SESSION_DIR || (typeof settings.sessionDir === "string" && settings.sessionDir ? settings.sessionDir.replace(/^~(?=$|\/)/, process.env.HOME ?? "~") : join(getAgentDir(), "sessions"));
+export const sessionsRoot = (settings: { sessionDir?: unknown }) => {
+  const envDir = process.env.PI_CODING_AGENT_SESSION_DIR;
+  if (envDir) return expandTilde(envDir);
+  return typeof settings.sessionDir === "string" && settings.sessionDir ? expandTilde(settings.sessionDir) : join(getAgentDir(), "sessions");
+};
 /** Rows of store.ts's runs, trials and scores tables, as the views read them. */
 type RunRow = { id: string; suite: string; status: string; created: number; error: string | null };
 type RunSummaryRow = RunRow & { trials: number; cost: number };

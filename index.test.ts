@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import extension, { evalsDir, periodFilter, storedSession } from "./index.ts";
+import extension, { evalsDir, periodFilter, sessionsRoot, storedSession } from "./index.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
 /** Boots a Gondolin microVM, which cannot nest: skipped only inside the sandbox's guest, marked by the variable only it sets. */
@@ -220,4 +220,20 @@ test("approve forwards the abort signal to ctx.ui.confirm", async () => {
     assert.equal(seenSignal, controller.signal);
     assert.equal(e.faux.state.callCount, 0);
   } finally { await e.done(); }
+});
+
+test("sessionsRoot expands leading tilde on PI_CODING_AGENT_SESSION_DIR and settings.sessionDir", async () => {
+  const { homedir } = await import("node:os");
+  const prior = process.env.PI_CODING_AGENT_SESSION_DIR;
+  try {
+    process.env.PI_CODING_AGENT_SESSION_DIR = "~/custom-sessions";
+    assert.equal(sessionsRoot({}), join(homedir(), "custom-sessions"));
+    process.env.PI_CODING_AGENT_SESSION_DIR = "~";
+    assert.equal(sessionsRoot({}), homedir());
+    delete process.env.PI_CODING_AGENT_SESSION_DIR;
+    assert.equal(sessionsRoot({ sessionDir: "~/from-settings" }), join(homedir(), "from-settings"));
+  } finally {
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR;
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prior;
+  }
 });

@@ -30,7 +30,7 @@ try {
   const names = values.tools === undefined ? undefined : values.tools.split(",").map((name) => name.trim());
   if (names && (!names.length || names.some((name) => !name))) throw new Error("--tools must be a comma-separated list of tool names");
   const filter = periodFilter(values.period, undefined);
-  const root = sessionsRoot(SettingsManager.create(process.cwd()).getSettings() as { sessionDir?: unknown });
+  const root = sessionsRoot({ sessionDir: SettingsManager.create(process.cwd()).getSessionDir() });
   await withStoreAsync(evalsDir(), (db) => indexSessions(db, root, controller.signal));
   const wanted = names && new Set(names), keep = (tool: string) => !wanted || wanted.has(tool);
   const { rows, commands, lowUse } = withStore(evalsDir(), (db) => ({
