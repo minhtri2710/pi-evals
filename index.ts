@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
 import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
@@ -63,9 +63,11 @@ async function approve(ctx: ExtensionContext, title: string, body: string, signa
   if (!ok) throw new Error("The user declined.");
 }
 
+const VIEWS = ["summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "scores"] as const;
+const GROUPS: readonly Group[] = ["tool", "model", "extension", "worker"];
 const ReadSchema = Type.Object({
-  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("skills"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
-  group: Type.Optional(Type.Union([Type.Literal("tool"), Type.Literal("model"), Type.Literal("extension"), Type.Literal("worker")], { description: "tools: further split by provider/model, extension or worker host" })),
+  view: Type.Unsafe<(typeof VIEWS)[number]>(StringEnum(VIEWS, { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" })),
+  group: Type.Optional(Type.Unsafe<Group>(StringEnum(GROUPS, { description: "tools: further split by provider/model, extension or worker host" }))),
   period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
   project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),
   id: Type.Optional(Type.String({ maxLength: 200, description: "run: the run id; scores: a target (session:<id> or trial:<id>)" })),
