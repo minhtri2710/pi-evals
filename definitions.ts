@@ -125,7 +125,7 @@ export function swarmBenchmarkConfigs(
 }
 
 async function entries(dir: string) {
-  try { return await readdir(dir, { withFileTypes: true }); } catch (error: any) { if (error.code === "ENOENT") return []; throw error; }
+  try { return await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
 }
 
 export async function loadScorers(root: string): Promise<Map<string, Scorer>> {

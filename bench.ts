@@ -158,7 +158,7 @@ export function reapRuns(dataDir: string) {
   withStore(dataDir, (db) => {
     for (const row of db.prepare("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: string; pid: number }[]) {
       let alive = row.pid === process.pid ? active.has(row.id) : true;
-      if (row.pid !== process.pid) try { process.kill(row.pid, 0); } catch (error: any) { alive = error.code === "EPERM"; }
+      if (row.pid !== process.pid) try { process.kill(row.pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
       if (!alive) db.prepare("UPDATE runs SET status = 'interrupted', ended = ?, error = 'the process running it ended' WHERE id = ?").run(Date.now(), row.id);
     }
   });
@@ -280,7 +280,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
       const timer = setTimeout(() => halt("timeout"), limitMs);
       timer.unref?.();
       if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
-      const unsubscribe = session.subscribe((event: any) => {
+      const unsubscribe = session.subscribe((event) => {
         if (event.type === "message_end" && event.message.role === "assistant") {
           turns++;
           lastStop = event.message.stopReason;

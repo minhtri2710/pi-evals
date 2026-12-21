@@ -2,15 +2,39 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { readDurableStore } from "@minhtri2710/pi-durable-shared/durable-store";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { Fact } from "./analytics.ts";
+import type { Fact, Usage } from "./analytics.ts";
 
 export type Outcome = "ok" | "error" | "cancelled" | "nonzero" | "missing" | "unknown";
 const RECEIPT = "pi-evals:tools";
-const list = (v: unknown): any[] => Array.isArray(v) ? v : [];
+/** The items of a JSON array, typed as the shape they are read as; each field is still checked where it is used. */
+const list = <T extends object = Record<string, unknown>>(v: unknown): (T | null | undefined)[] => Array.isArray(v) ? v : [];
 const nameOf = (v: unknown) => typeof v === "string" && v.length && v.length <= 256 && !/[\x00-\x1f\x7f-\x9f]/.test(v) ? v : undefined;
 const duration = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
 
 type Receipt = { id: string; source?: string; exit?: number; skills?: { name: string; reference?: string }[] };
+
+/**
+ * Untrusted JSON of a session file or durable store, as the analytics read it: a tool call block, a Code Mode call row,
+ * or a tool result. Fields typed `unknown` are checked where they are read.
+ */
+export type RawCall = {
+  type?: unknown; id?: unknown; name?: unknown; toolName?: unknown; status?: unknown; isError?: unknown; exitCode?: unknown; durationMs?: unknown;
+  args?: unknown; arguments?: { command?: unknown; code?: unknown };
+  details?: { exitCode?: unknown; exit_code?: unknown; skillReads?: unknown; calls?: unknown };
+};
+export type RawMessage = RawCall & {
+  role?: unknown; content?: unknown; provider?: string; model?: string; responseModel?: string; usage?: Usage; stopReason?: unknown; errorMessage?: unknown;
+  toolName?: string; toolCallId?: string; timestamp?: unknown; toolsAdded?: unknown; sections?: { codemode?: unknown }; nestedCalls?: { calls?: unknown };
+};
+/** A session file entry; `id` is checked to be a string before it is observed. */
+export type RawEntry = {
+  id: string; parentId?: string | null; type?: unknown; timestamp?: unknown; message?: RawMessage; customType?: unknown;
+  kind?: unknown; provider?: string; model?: string; usage?: Usage;
+  data?: { records?: unknown; names?: unknown };
+  details?: { skill?: unknown; from?: unknown; to?: unknown; worker?: unknown };
+};
+/** One record of a durable store's entries: a conversation's message, wrapped. */
+export type DurableRecord = { id: string; kind?: unknown; conversationId?: unknown; model?: (RawMessage | null)[] };
 
 /** Programs whose first plain word is a subcommand worth counting (git diff, npm run, npx tsc); for others it may be a file name. */
 const SUBCOMMANDS = new Set(["git", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "cargo", "go", "docker", "kubectl", "gh", "brew", "pip", "uv"]);
@@ -92,10 +116,10 @@ export function discoveredNames(code: unknown): string[] {
 }
 
 /** The command of a bash call: a native call's arguments, or a Code Mode row's JSON args. */
-function commandOf(call: any) {
+function commandOf(call: RawCall) {
   if (typeof call?.arguments?.command === "string") return call.arguments.command;
   if (typeof call?.args !== "string") return undefined;
-  try { return JSON.parse(call.args)?.command; } catch { return undefined; }
+  try { return (JSON.parse(call.args) as { command?: unknown } | null)?.command; } catch { return undefined; }
 }
 
 /** Native nested receipts omit structured results and tool origin. Keep just the missing metadata per outer call. */
@@ -113,7 +137,7 @@ export function observeTools(pi: ExtensionAPI) {
     const value = e.structuredContent;
     if (e.toolName === "bash" && value && typeof value === "object" && "exit_code" in value && typeof value.exit_code === "number") receipt.exit = value.exit_code;
     if (e.parentToolCallId && e.toolName === "skill_search" && !e.isError) {
-      receipt.skills = list((e.details as any)?.skillReads).flatMap(item => {
+      receipt.skills = list((e.details as RawCall["details"])?.skillReads).flatMap(item => {
         const name = nameOf(item?.name), reference = nameOf(item?.reference);
         return name ? [{ name, ...(reference ? { reference } : {}) }] : [];
       });
@@ -130,7 +154,7 @@ export function observeTools(pi: ExtensionAPI) {
   });
 }
 
-function outcome(call: any, receipt?: Receipt): Outcome {
+function outcome(call: RawCall, receipt?: Receipt): Outcome {
   if (call.status === "cancelled") return "cancelled";
   if (call.status === "unfinished" || call.status === "running") return "missing";
   const exit = receipt?.exit ?? call.details?.exitCode ?? call.details?.exit_code ?? call.exitCode;
@@ -141,19 +165,19 @@ function outcome(call: any, receipt?: Receipt): Outcome {
 }
 
 /** A native receipt and a Code Mode row can describe the same execution. Only the latter knows cancellation. */
-function children(message: any) {
-  const calls = new Map<string, any>();
-  for (const call of list(message.nestedCalls?.calls)) if (call && typeof call.id === "string") calls.set(call.id, call);
+function children(message: RawMessage) {
+  const calls = new Map<string, RawCall>();
+  for (const call of list<RawCall>(message.nestedCalls?.calls)) if (call && typeof call.id === "string") calls.set(call.id, call);
   if (message.toolName === "codemode") {
-    const rows = list(message.details?.calls);
+    const rows = list<RawCall>(message.details?.calls);
     // A cancellation before executeTool returns leaves a /? placeholder, never the native ID.
     const resolved = new Set(rows.map(row => row?.id));
-    const unfinished = [...calls.values()].filter(c => c.status === "unfinished" && !resolved.has(c.id) && c.id.slice(0, c.id.lastIndexOf("/")) === message.toolCallId);
+    const unfinished = [...calls].filter(([id, c]) => c.status === "unfinished" && !resolved.has(id) && id.slice(0, id.lastIndexOf("/")) === message.toolCallId);
     for (const [i, call] of rows.entries()) {
       if (!call || typeof call.name !== "string") continue;
       const placeholder = call.id == null || String(call.id).endsWith("/?");
-      const match = placeholder && call.status === "cancelled" ? unfinished.findIndex(c => c.name === call.name) : -1;
-      const id = match >= 0 ? unfinished.splice(match, 1)[0].id : placeholder ? "?" + i : String(call.id);
+      const match = placeholder && call.status === "cancelled" ? unfinished.findIndex(([, c]) => c.name === call.name) : -1;
+      const id = match >= 0 ? unfinished.splice(match, 1)[0]![0] : placeholder ? "?" + i : String(call.id);
       const native = calls.get(id);
       calls.set(id, { ...call, durationMs: native?.durationMs ?? call.durationMs });
     }
@@ -189,10 +213,10 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
     latest: dump(latest),
     receipts: [...receipts.values()].map(({ id, source, exit, skills }) => ({ id, source, exit, skills })),
   });
-  const commands = (call: Fact, source: any) => {
+  const commands = (call: Fact, source: RawCall) => {
     for (const [i, command] of [...new Set(commandShapes(commandOf(source)))].entries()) facts.push({ key: call.key + ":cmd:" + i, kind: "command", at: call.at, tool: "bash", command, layer: call.layer, worker: call.worker });
   };
-  const observe = (entry: any, key: string, at: number) => {
+  const observe = (entry: RawEntry, key: string, at: number) => {
     const system = entry.type === "message" && entry.message?.role === "system" ? entry.message : undefined;
     if (system) {
       // What the model was offered at this point: direct tools by name and the Code Mode namespaces its section lists.
@@ -200,7 +224,7 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
       for (const [i, name] of offeredNamespaces(system.sections?.codemode).entries()) facts.push({ key: key + ":namespace:" + i, kind: "offered", source: "namespace", at, tool: name, worker });
     }
     if (entry.type === "custom" && entry.customType === RECEIPT) {
-      for (const item of list(entry.data?.records)) if (typeof item?.id === "string") receipts.set(item.id, item);
+      for (const item of list<Receipt>(entry.data?.records)) if (typeof item?.id === "string") receipts.set(item.id, item);
     }
     const skillFact = (skill: unknown, source: string, identity: string, reference?: unknown) => {
       const name = nameOf(skill), ref = nameOf(reference);
@@ -211,10 +235,10 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
       for (const [i, name] of list(entry.data?.names).entries()) skillFact(name, "explicit", key + ":" + i);
     }
     const message = entry.type === "message" ? entry.message : undefined;
-    let pending = entry.parentId === undefined ? latest : branches.get(entry.parentId) ?? [];
+    let pending = entry.parentId === undefined ? latest : entry.parentId === null ? [] : branches.get(entry.parentId) ?? [];
     if (message?.role === "assistant") {
       pending = [];
-      for (const [i, block] of list(message.content).entries()) {
+      for (const [i, block] of list<RawCall>(message.content).entries()) {
         if (block?.type !== "toolCall" || typeof block.id !== "string") continue;
         const fact: Fact = { key: key + ":call:" + i, kind: "tool", at, layer: "direct", outcome: "missing", worker,
           tool: nameOf(block.name) ?? "?", provider: nameOf(message.provider), model: nameOf(message.responseModel ?? message.model) };
@@ -228,9 +252,9 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
       if (match) pending = pending.filter((p) => p !== match);
       const direct: Fact = match ? factOf(match) : { key, kind: "tool", at, layer: "direct", worker };
       if (!match) facts.push(direct);
-      const apply = (fact: Fact, call: any, id: string) => {
-        const receipt = receipts.get(id);
-        receipts.delete(id);
+      const apply = (fact: Fact, call: RawCall, id: string | undefined) => {
+        const receipt = id === undefined ? undefined : receipts.get(id);
+        if (id !== undefined) receipts.delete(id);
         fact.source = nameOf(receipt?.source);
         fact.outcome = outcome(call, receipt);
         fact.error = fact.outcome === "error";
@@ -266,16 +290,17 @@ export function workerPaths(path: string, id: string, files: Map<string, string>
 
 export function workerFacts(file: string, worker: string, facts: Fact[], signal?: AbortSignal) {
   readDurableStore(file, (store) => {
-    const conversations = new Map<number, ReturnType<typeof toolEvidence>>();
+    const conversations = new Map<unknown, ReturnType<typeof toolEvidence>>();
     for (const record of store.entries() ?? []) {
       signal?.throwIfAborted();
-      const e = JSON.parse(record);
+      const e = JSON.parse(record) as DurableRecord;
       if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant" && e.kind !== "pi.system") continue;
       const message = e.model?.[0];
-      if (!Number.isFinite(message?.timestamp)) continue;
+      const at = message?.timestamp;
+      if (!message || typeof at !== "number" || !Number.isFinite(at)) continue;
       let observe = conversations.get(e.conversationId);
       if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, worker));
-      observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, message.timestamp);
+      observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, at);
     }
   });
 }

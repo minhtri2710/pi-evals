@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
@@ -22,6 +22,11 @@ const MAX_LIMIT = 200;
 export const evalsDir = () => join(getAgentDir(), "evals");
 /** Where Pi keeps session files: the same order Pi resolves it (environment, then the sessionDir setting, then the agent dir). */
 export const sessionsRoot = (settings: { sessionDir?: unknown }) => process.env.PI_CODING_AGENT_SESSION_DIR || (typeof settings.sessionDir === "string" && settings.sessionDir ? settings.sessionDir.replace(/^~(?=$|\/)/, process.env.HOME ?? "~") : join(getAgentDir(), "sessions"));
+/** Rows of store.ts's runs, trials and scores tables, as the views read them. */
+type RunRow = { id: string; suite: string; status: string; created: number; error: string | null };
+type RunSummaryRow = RunRow & { trials: number; cost: number };
+type TrialRow = { id: string; task: string; config: string; provider: string; model: string; rep: number; status: string; turns: number; tool_calls: number; tool_errors: number; cost: number; duration_ms: number; diff_stat: string | null; checks: string; error: string | null };
+type ScoreRow = { created: number; target: string; scorer: string; judge: string; score: number; rationale: string; findings: string };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
 
@@ -77,7 +82,7 @@ export default function (pi: ExtensionAPI) {
     await pass;
     return withStore(evalsDir(), fn);
   }
-  const spend = (kind: string) => (provider: string, model: string, usage: any) => { try { pi.appendUsage({ kind, provider, model, usage }); } catch {} };
+  const spend = (kind: string) => (provider: string, model: string, usage: UsageRecord["usage"]) => { try { pi.appendUsage({ kind, provider, model, usage }); } catch {} };
 
   async function read(params: { view: string; group?: Group; period?: string; project?: string; id?: string; limit?: number }, signal?: AbortSignal): Promise<string> {
     const limit = params.limit ?? 20;
@@ -101,17 +106,17 @@ export default function (pi: ExtensionAPI) {
       }
       case "runs": {
         reapRuns(evalsDir());
-        const rows = withStore(evalsDir(), (db) => db.prepare("SELECT r.id AS id, r.suite AS suite, r.status AS status, r.created AS created, r.error AS error, COUNT(t.id) AS trials, COALESCE(SUM(t.cost),0) AS cost FROM runs r LEFT JOIN trials t ON t.run = r.id GROUP BY r.id ORDER BY r.created DESC LIMIT ?").all(limit) as any[]);
+        const rows = withStore(evalsDir(), (db) => db.prepare("SELECT r.id AS id, r.suite AS suite, r.status AS status, r.created AS created, r.error AS error, COUNT(t.id) AS trials, COALESCE(SUM(t.cost),0) AS cost FROM runs r LEFT JOIN trials t ON t.run = r.id GROUP BY r.id ORDER BY r.created DESC LIMIT ?").all(limit) as RunSummaryRow[]);
         return rows.length ? rows.map((row) => `${row.id} · ${row.suite} · ${row.status} · ${row.trials} trials · $${row.cost.toFixed(4)} · ${new Date(row.created).toISOString().slice(0, 16)}${row.error ? ` · ${row.error}` : ""}`).join("\n") : "No benchmark runs.";
       }
       case "run": {
         if (!params.id) throw new Error("view run needs id");
         reapRuns(evalsDir());
         return withStore(evalsDir(), (db) => {
-          const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(params.id!) as any;
+          const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(params.id!) as RunRow | undefined;
           if (!run) throw new Error(`no run ${params.id}`);
-          const trials = db.prepare("SELECT * FROM trials WHERE run = ? ORDER BY rowid").all(params.id!) as any[];
-          const scores = db.prepare("SELECT s.target AS target, s.scorer AS scorer, s.score AS score FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run = ?").all(params.id!) as any[];
+          const trials = db.prepare("SELECT * FROM trials WHERE run = ? ORDER BY rowid").all(params.id!) as TrialRow[];
+          const scores = db.prepare("SELECT s.target AS target, s.scorer AS scorer, s.score AS score FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run = ?").all(params.id!) as Pick<ScoreRow, "target" | "scorer" | "score">[];
           return [`${run.id} · suite ${run.suite} · ${run.status}${run.error ? ` · ${run.error}` : ""}`, ...trials.map((trial) => {
             const own = scores.filter((score) => score.target === `trial:${trial.id}`).map((score) => `${score.scorer} ${score.score}`).join(", ");
             const checks = (JSON.parse(trial.checks) as { command: string; code: number }[]).map((check) => `${check.code === 0 ? "ok" : `exit ${check.code}`} ${check.command}`).join("; ");
@@ -120,7 +125,7 @@ export default function (pi: ExtensionAPI) {
         });
       }
       case "scores": {
-        const rows = withStore(evalsDir(), (db) => (params.id ? db.prepare("SELECT * FROM scores WHERE target = ? ORDER BY created DESC LIMIT ?").all(params.id, limit) : db.prepare("SELECT * FROM scores ORDER BY created DESC LIMIT ?").all(limit)) as any[]);
+        const rows = withStore(evalsDir(), (db) => (params.id ? db.prepare("SELECT * FROM scores WHERE target = ? ORDER BY created DESC LIMIT ?").all(params.id, limit) : db.prepare("SELECT * FROM scores ORDER BY created DESC LIMIT ?").all(limit)) as ScoreRow[]);
         return rows.length ? rows.map((row) => `${new Date(row.created).toISOString().slice(0, 16)} ${row.target} · ${row.scorer} ${row.score}/10 by ${row.judge} · ${row.rationale}${JSON.parse(row.findings).map((item: string) => `\n  - ${item}`).join("")}`).join("\n") : "No scores.";
       }
       default: throw new Error(`unknown view ${params.view}`);

@@ -192,17 +192,26 @@ function analyzeTeamworkDoc(doc: Record<string, unknown>) {
   return { duplicateWork, usefulHandoffs, gateNotes, idleMs };
 }
 
+type DurableBlock = { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown } | null;
+/** A durable store entry as read here; untrusted JSON, so each field is checked where it is used. */
+type DurableEntry = {
+  kind?: unknown; conversationId?: unknown;
+  model?: ({ content?: DurableBlock[] | unknown; toolCallId?: unknown; isError?: unknown; exitCode?: unknown; details?: { exitCode?: unknown; exit_code?: unknown } } | null)[];
+};
+/** A session file line as read here: only `usage` entries are kept. */
+type UsageLine = { type?: unknown; id?: unknown; timestamp?: unknown; usage?: { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; totalTokens?: unknown; cost?: { total?: unknown } } };
+
 function countDuplicateFailingCalls(records: Iterable<string>): number {
   const openCalls = new Map<string, string>();
   const failingCounts = new Map<string, number>();
   for (const record of records) {
-    let entry: any;
+    let entry: DurableEntry | null;
     try { entry = JSON.parse(record); } catch { continue; }
     const message = entry?.model?.[0];
-    if (!message || typeof message !== "object") continue;
+    if (!entry || !message || typeof message !== "object") continue;
     const conv = String(entry.conversationId ?? "");
     if (entry.kind === "pi.assistant" && Array.isArray(message.content)) {
-      for (const block of message.content) {
+      for (const block of message.content as DurableBlock[]) {
         if (block?.type === "toolCall" && typeof block.id === "string" && typeof block.name === "string") {
           let args = "";
           try { args = JSON.stringify(block.arguments ?? {}); } catch { args = String(block.arguments ?? ""); }
@@ -252,7 +261,7 @@ export async function collectSessionMetrics(sessionDir: string): Promise<Session
       const rl = createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
       for await (const line of rl) {
         if (!line.trim()) continue;
-        let entry: any;
+        let entry: UsageLine | null;
         try { entry = JSON.parse(line); } catch { continue; }
         if (entry?.type !== "usage" || !entry.usage || typeof entry.usage !== "object") continue;
         const key = typeof entry.id === "string" && typeof entry.timestamp === "string" ? `${entry.id}|${entry.timestamp}|usage` : undefined;

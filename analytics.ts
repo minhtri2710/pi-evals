@@ -3,10 +3,10 @@ import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { toolEvidence, workerFacts, workerPaths, type EvidenceState, type Outcome } from "./evidence.ts";
+import { toolEvidence, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
 import { transaction } from "./store.ts";
 
-type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
+export type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 /**
  * One countable fact of a session entry: model usage or a tool result. Only numbers and names are kept, never message
  * text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
@@ -15,9 +15,10 @@ type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?:
 export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill" | "fallback" | "command" | "offered" | "discovery"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean; layer?: "direct" | "nested"; outcome?: Outcome; duration?: number; worker?: string; skill?: string; reference?: string; target?: string; command?: string };
 
 /** The facts of one parsed session entry. Usage follows Pi's own totals: assistant messages, usage entries, tool-result usage and summary usage. */
-function factsOf(entry: any, observe: ReturnType<typeof toolEvidence>): Fact[] {
-  if (!entry || typeof entry !== "object" || typeof entry.id !== "string" || typeof entry.type !== "string") return [];
-  const at = Date.parse(entry.timestamp);
+function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact[] {
+  if (!isEntry(value)) return [];
+  const entry = value;
+  const at = Date.parse(String(entry.timestamp));
   if (!Number.isFinite(at)) return [];
   const key = `${entry.id}|${entry.timestamp}|${entry.type}`;
   observe(entry, key, at);
@@ -39,12 +40,17 @@ function factsOf(entry: any, observe: ReturnType<typeof toolEvidence>): Fact[] {
   return [];
 }
 
+const isEntry = (value: unknown): value is RawEntry & { type: string } =>
+  typeof value === "object" && value !== null && "id" in value && typeof value.id === "string" && "type" in value && typeof value.type === "string";
+type Header = { type: "session"; id?: unknown; cwd?: unknown; timestamp?: unknown };
+const isHeader = (value: unknown): value is Header => typeof value === "object" && value !== null && "type" in value && value.type === "session";
+
 /** Every *.jsonl file under `root`, without following symlinks. */
 async function sessionFiles(root: string) {
   const out: string[] = [], stores = new Map<string, string>();
   const walk = async (dir: string) => {
     let items;
-    try { items = await readdir(dir, { withFileTypes: true }); } catch (error: any) { if (error.code === "ENOENT") return; throw error; }
+    try { items = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     for (const item of items) {
       const path = join(dir, item.name);
       if (item.isDirectory()) await walk(path);
@@ -77,9 +83,9 @@ async function parseSession(path: string, signal?: AbortSignal, from?: { resume:
   const line = (text: string) => {
     for (const part of (text.endsWith("\r") ? text.slice(0, -1) : text).split("\r")) {
       if (!part) continue;
-      let entry: any;
+      let entry: unknown;
       try { entry = JSON.parse(part); } catch { first = false; continue; }
-      if (first && entry?.type === "session") header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(entry.timestamp) || undefined };
+      if (first && isHeader(entry)) header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(String(entry.timestamp)) || undefined };
       else facts.push(...factsOf(entry, observe));
       first = false;
     }
