@@ -203,3 +203,21 @@ test("eval tool text output is capped with truncateHead", async () => {
     assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 52 * 1024);
   } finally { await e.done(); }
 });
+
+test("approve forwards the abort signal to ctx.ui.confirm", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    await writeFile(join(evalsDir(), "scorers", "q.md"), "---\ndescription: d\n---\nr\n");
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    e.ctx.ui.confirm = async (_title: string, _body: string, opts?: { signal?: AbortSignal }) => {
+      seenSignal = opts?.signal;
+      controller.abort(new Error("cancelled by caller"));
+      return false;
+    };
+    await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"] }, controller.signal, undefined, e.ctx), /cancelled by caller/);
+    assert.equal(seenSignal, controller.signal);
+    assert.equal(e.faux.state.callCount, 0);
+  } finally { await e.done(); }
+});

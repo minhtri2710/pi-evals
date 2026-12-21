@@ -56,9 +56,11 @@ export async function storedSession(path: string) {
 }
 
 /** Asks the user before anything is spent; without a UI it refuses: spending is never unattended. */
-async function approve(ctx: ExtensionContext, title: string, body: string) {
+async function approve(ctx: ExtensionContext, title: string, body: string, signal?: AbortSignal) {
   if (!ctx.hasUI) throw new Error("This spends model tokens and needs the user's approval, which is not possible without a UI.");
-  if (!(await ctx.ui.confirm(title, body))) throw new Error("The user declined.");
+  const ok = await ctx.ui.confirm(title, body, { signal });
+  signal?.throwIfAborted();
+  if (!ok) throw new Error("The user declined.");
 }
 
 const ReadSchema = Type.Object({
@@ -169,7 +171,7 @@ export default function (pi: ExtensionAPI) {
       if (!model) throw new Error(`judge model ${spec} is not known`);
       return { scorer, model: model as Model<Api> };
     });
-    await approve(ctx, "Score with an LLM judge?", `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`);
+    await approve(ctx, "Score with an LLM judge?", `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`, signal);
     const lines: string[] = [];
     for (const { scorer, model } of judges) {
       signal?.throwIfAborted();
@@ -186,7 +188,7 @@ export default function (pi: ExtensionAPI) {
     const runtime = await bridgeRuntime(ModelRuntime, ctx.modelRegistry);
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
-    await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"));
+    await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"), signal);
     const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark"), onProgress: onUpdate }, suite, scorers, signal);
     const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
     return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
