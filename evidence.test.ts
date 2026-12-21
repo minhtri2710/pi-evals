@@ -82,6 +82,27 @@ test("native observation saves origin and nonzero exit without duplicating argum
   assert.deepEqual(entries, [{ records: [{ id: "c/1", source: "builtin", exit: 2 }, { id: "c", source: "extension:pi-x" }] }]);
 });
 
+test("observeTools refreshes the getAllTools cache on a miss", () => {
+  const handlers: Record<string, Function> = {}, entries: any[] = [];
+  const tools = [{ name: "bash", sourceInfo: { source: "builtin", path: "builtin:bash" } }];
+  let calls = 0;
+  observeTools({
+    on: (event: string, callback: Function) => { handlers[event] = callback; },
+    getAllTools: () => { calls++; return tools; },
+    appendEntry: (_: string, data: any) => entries.push(data),
+  } as any);
+  handlers.tool_result({ ...baseBash, toolCallId: "c1" });
+  tools.push({ name: "dynamic", sourceInfo: { source: "local", path: "/ext/pi-dyn/index.ts" } });
+  handlers.tool_result({ toolName: "dynamic", toolCallId: "c2" });
+  handlers.tool_result({ toolName: "dynamic", toolCallId: "c3" });
+  assert.equal(calls, 2);
+  assert.deepEqual(entries, [
+    { records: [{ id: "c1", source: "builtin" }] },
+    { records: [{ id: "c2", source: "extension:pi-dyn" }] },
+    { records: [{ id: "c3", source: "extension:pi-dyn" }] },
+  ]);
+});
+
 test("rebuild only the derived index, and include matching durable worker stores without billing twice", async t => {
   const dir = await mkdtemp(join(tmpdir(), "eval-workers-")), root = join(dir, "logs");
   t.after(() => rm(dir, { recursive: true, force: true }));
