@@ -232,8 +232,11 @@ test("scorers judge each trial; judge spend counts toward the budget and is repo
 test("one benchmark runs at a time in a process", async () => {
   const s = await setup();
   try {
-    const first = runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: ["sleep 30"] })]), []);
-    for (let i = 0; i < 100 && !activeRuns().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    // The first progress line is the run's first act once it is active, so waiting on it cannot miss the run or race it.
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const first = runBenchmark({ ...s.deps, onProgress: started }, suite([task(s.repo, s.first, { setup: ["sleep 30"] })]), []);
+    await running;
     await assert.rejects(runBenchmark(s.deps, suite([task(s.repo, s.first)]), []), /already running/);
     cancelRun(activeRuns()[0]!);
     await first;

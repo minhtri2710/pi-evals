@@ -159,8 +159,11 @@ test("session_shutdown cancels a running benchmark except on reload", vm, async 
     await mkdir(join(evalsDir(), "suites", "s", "tasks"), { recursive: true });
     await writeFile(join(evalsDir(), "suites", "s", "suite.yaml"), "configs: [{ name: a, model: faux/m }]\nlimits: { maxCostUsd: 1 }\n");
     await writeFile(join(evalsDir(), "suites", "s", "tasks", "t.yaml"), `repo: ${repo}\ncommit: ${git("rev-parse", "HEAD")}\nprompt: p\nsetup: [sleep 30]\n`);
-    const run = e.tools.eval_benchmark.execute("t", { suite: "s" }, undefined, undefined, e.ctx);
-    for (let i = 0; i < 200 && !activeRuns().length; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    // The tool forwards the run's first progress line, its first act once it is active; preflight and approval come before it.
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => { started = resolve; });
+    const run = e.tools.eval_benchmark.execute("t", { suite: "s" }, undefined, started, e.ctx);
+    await running;
     await e.handlers.session_shutdown({ reason: "reload" });
     assert.equal(activeRuns().length, 1, "a reload keeps the run");
     await e.handlers.session_shutdown({ reason: "quit" });
