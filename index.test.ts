@@ -188,3 +188,18 @@ test("eval_score resolves a unique session id prefix and rejects an ambiguous on
     await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"], session: "abcd" }, undefined, undefined, e.ctx), /ambiguous session prefix abcd/);
   } finally { await e.done(); }
 });
+
+test("eval tool text output is capped with truncateHead", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    for (let i = 0; i < 400; i++) {
+      const name = `s${String(i).padStart(3, "0")}`;
+      await writeFile(join(evalsDir(), "scorers", `${name}.md`), `---\ndescription: ${"x".repeat(200)}\n---\nrubric\n`);
+    }
+    const res = await e.tools.eval_read.execute("t", { view: "scorers" }, undefined, undefined, e.ctx);
+    assert.equal(res.details?.truncation?.truncated, true);
+    assert.match(res.content[0].text, /\[Output truncated: showing \d+ of 400 lines/);
+    assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 52 * 1024);
+  } finally { await e.done(); }
+});

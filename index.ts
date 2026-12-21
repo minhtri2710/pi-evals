@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
@@ -28,7 +28,14 @@ type RunSummaryRow = RunRow & { trials: number; cost: number };
 type TrialRow = { id: string; task: string; config: string; provider: string; model: string; rep: number; status: string; turns: number; tool_calls: number; tool_errors: number; cost: number; duration_ms: number; diff_stat: string | null; checks: string; error: string | null };
 type ScoreRow = { created: number; target: string; scorer: string; judge: string; score: number; rationale: string; findings: string };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+const text = (value: string) => {
+  const truncated = truncateHead(value);
+  if (!truncated.truncated) return { content: [{ type: "text" as const, text: value }], details: undefined };
+  const note = truncated.firstLineExceedsLimit
+    ? `[Output truncated: first line exceeds ${formatSize(truncated.maxBytes)} (${formatSize(truncated.totalBytes)} total)]`
+    : `[Output truncated: showing ${truncated.outputLines} of ${truncated.totalLines} lines (${formatSize(truncated.outputBytes)} of ${formatSize(truncated.totalBytes)})]`;
+  return { content: [{ type: "text" as const, text: truncated.content ? `${truncated.content}\n\n${note}` : note }], details: { truncation: truncated } };
+};
 
 /** The time filter of a period like 7d, 24h or 4w, or all time for "all". */
 export function periodFilter(period: string | undefined, project: string | undefined, now = Date.now()): Filter & { label: string } {
