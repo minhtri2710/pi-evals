@@ -126,14 +126,20 @@ function commandOf(call: RawCall) {
 export function observeTools(pi: ExtensionAPI) {
   const pending = new Map<string, Receipt[]>();
   let sources: Map<string, string> | undefined;
+  const loadSources = () => new Map(pi.getAllTools().map(({ name, sourceInfo }) => {
+    const file = basename(sourceInfo.path);
+    const pkg = file === "index.ts" || file === "index.js" ? basename(dirname(sourceInfo.path)) : file;
+    return [name, sourceInfo.source === "builtin" ? "builtin" : "extension:" + pkg];
+  }));
   pi.on("agent_end", () => { pending.clear(); sources = undefined; });
   pi.on("tool_result", (e) => {
-    sources ??= new Map(pi.getAllTools().map(({ name, sourceInfo }) => {
-      const file = basename(sourceInfo.path);
-      const pkg = file === "index.ts" || file === "index.js" ? basename(dirname(sourceInfo.path)) : file;
-      return [name, sourceInfo.source === "builtin" ? "builtin" : "extension:" + pkg];
-    }));
-    const receipt: Receipt = { id: e.toolCallId, source: sources.get(e.toolName) };
+    sources ??= loadSources();
+    let source = sources.get(e.toolName);
+    if (source === undefined) {
+      sources = loadSources();
+      source = sources.get(e.toolName);
+    }
+    const receipt: Receipt = { id: e.toolCallId, source };
     const value = e.structuredContent;
     if (e.toolName === "bash" && value && typeof value === "object" && "exit_code" in value && typeof value.exit_code === "number") receipt.exit = value.exit_code;
     if (e.parentToolCallId && e.toolName === "skill_search" && !e.isError) {

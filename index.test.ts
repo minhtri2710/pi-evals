@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
-import extension, { evalsDir, periodFilter, storedSession } from "./index.ts";
+import extension, { evalsDir, periodFilter, sessionsRoot, storedSession } from "./index.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
 /** Boots a Gondolin microVM, which cannot nest: skipped only inside the sandbox's guest, marked by the variable only it sets. */
@@ -187,4 +187,53 @@ test("eval_score resolves a unique session id prefix and rejects an ambiguous on
     assert.match(res.content[0].text, /session:abcd1111-0000-0000-0000-000000000001/);
     await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"], session: "abcd" }, undefined, undefined, e.ctx), /ambiguous session prefix abcd/);
   } finally { await e.done(); }
+});
+
+test("eval tool text output is capped with truncateHead", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    for (let i = 0; i < 400; i++) {
+      const name = `s${String(i).padStart(3, "0")}`;
+      await writeFile(join(evalsDir(), "scorers", `${name}.md`), `---\ndescription: ${"x".repeat(200)}\n---\nrubric\n`);
+    }
+    const res = await e.tools.eval_read.execute("t", { view: "scorers" }, undefined, undefined, e.ctx);
+    assert.equal(res.details?.truncation?.truncated, true);
+    assert.match(res.content[0].text, /\[Output truncated: showing \d+ of 400 lines/);
+    assert.ok(Buffer.byteLength(res.content[0].text, "utf8") < 52 * 1024);
+  } finally { await e.done(); }
+});
+
+test("approve forwards the abort signal to ctx.ui.confirm", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    await writeFile(join(evalsDir(), "scorers", "q.md"), "---\ndescription: d\n---\nr\n");
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    e.ctx.ui.confirm = async (_title: string, _body: string, opts?: { signal?: AbortSignal }) => {
+      seenSignal = opts?.signal;
+      controller.abort(new Error("cancelled by caller"));
+      return false;
+    };
+    await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"] }, controller.signal, undefined, e.ctx), /cancelled by caller/);
+    assert.equal(seenSignal, controller.signal);
+    assert.equal(e.faux.state.callCount, 0);
+  } finally { await e.done(); }
+});
+
+test("sessionsRoot expands leading tilde on PI_CODING_AGENT_SESSION_DIR and settings.sessionDir", async () => {
+  const { homedir } = await import("node:os");
+  const prior = process.env.PI_CODING_AGENT_SESSION_DIR;
+  try {
+    process.env.PI_CODING_AGENT_SESSION_DIR = "~/custom-sessions";
+    assert.equal(sessionsRoot({}), join(homedir(), "custom-sessions"));
+    process.env.PI_CODING_AGENT_SESSION_DIR = "~";
+    assert.equal(sessionsRoot({}), homedir());
+    delete process.env.PI_CODING_AGENT_SESSION_DIR;
+    assert.equal(sessionsRoot({ sessionDir: "~/from-settings" }), join(homedir(), "from-settings"));
+  } finally {
+    if (prior === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR;
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prior;
+  }
 });

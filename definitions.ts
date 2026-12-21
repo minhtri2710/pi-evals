@@ -41,7 +41,7 @@ const list = (value: unknown, where: string) => Array.isArray(value) ? value : f
 
 export function parseScorer(file: string, source: string): Scorer {
   const where = `scorer ${file}`;
-  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(source);
+  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(source);
   if (!match) fail(where, "must start with YAML frontmatter between --- lines");
   const meta = object(parse(match![1]!) ?? {}, where);
   only(meta, ["description", "judge"], where);

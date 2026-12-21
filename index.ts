@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, type UsageRecord } from "@earendil-works/pi-coding-agent";
+import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
+import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
+import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { activeRuns, cancelRun, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
@@ -20,15 +22,27 @@ const UNIT = { h: 3_600_000, d: 86_400_000, w: 604_800_000 } as const;
 const MAX_LIMIT = 200;
 
 export const evalsDir = () => join(getAgentDir(), "evals");
+const expandTilde = (path: string) => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
 /** Where Pi keeps session files: the same order Pi resolves it (environment, then the sessionDir setting, then the agent dir). */
-export const sessionsRoot = (settings: { sessionDir?: unknown }) => process.env.PI_CODING_AGENT_SESSION_DIR || (typeof settings.sessionDir === "string" && settings.sessionDir ? settings.sessionDir.replace(/^~(?=$|\/)/, process.env.HOME ?? "~") : join(getAgentDir(), "sessions"));
+export const sessionsRoot = (settings: { sessionDir?: unknown }) => {
+  const envDir = process.env.PI_CODING_AGENT_SESSION_DIR;
+  if (envDir) return expandTilde(envDir);
+  return typeof settings.sessionDir === "string" && settings.sessionDir ? expandTilde(settings.sessionDir) : join(getAgentDir(), "sessions");
+};
 /** Rows of store.ts's runs, trials and scores tables, as the views read them. */
 type RunRow = { id: string; suite: string; status: string; created: number; error: string | null };
 type RunSummaryRow = RunRow & { trials: number; cost: number };
 type TrialRow = { id: string; task: string; config: string; provider: string; model: string; rep: number; status: string; turns: number; tool_calls: number; tool_errors: number; cost: number; duration_ms: number; diff_stat: string | null; checks: string; error: string | null };
 type ScoreRow = { created: number; target: string; scorer: string; judge: string; score: number; rationale: string; findings: string };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: undefined });
+const text = (value: string) => {
+  const truncated = truncateHead(value);
+  if (!truncated.truncated) return { content: [{ type: "text" as const, text: value }], details: undefined };
+  const note = truncated.firstLineExceedsLimit
+    ? `[Output truncated: first line exceeds ${formatSize(truncated.maxBytes)} (${formatSize(truncated.totalBytes)} total)]`
+    : `[Output truncated: showing ${truncated.outputLines} of ${truncated.totalLines} lines (${formatSize(truncated.outputBytes)} of ${formatSize(truncated.totalBytes)})]`;
+  return { content: [{ type: "text" as const, text: truncated.content ? `${truncated.content}\n\n${note}` : note }], details: { truncation: truncated } };
+};
 
 /** The time filter of a period like 7d, 24h or 4w, or all time for "all". */
 export function periodFilter(period: string | undefined, project: string | undefined, now = Date.now()): Filter & { label: string } {
@@ -49,14 +63,18 @@ export async function storedSession(path: string) {
 }
 
 /** Asks the user before anything is spent; without a UI it refuses: spending is never unattended. */
-async function approve(ctx: ExtensionContext, title: string, body: string) {
+async function approve(ctx: ExtensionContext, title: string, body: string, signal?: AbortSignal) {
   if (!ctx.hasUI) throw new Error("This spends model tokens and needs the user's approval, which is not possible without a UI.");
-  if (!(await ctx.ui.confirm(title, body))) throw new Error("The user declined.");
+  const ok = await ctx.ui.confirm(title, body, { signal });
+  signal?.throwIfAborted();
+  if (!ok) throw new Error("The user declined.");
 }
 
+const VIEWS = ["summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "scores"] as const;
+const GROUPS: readonly Group[] = ["tool", "model", "extension", "worker"];
 const ReadSchema = Type.Object({
-  view: Type.Union([Type.Literal("summary"), Type.Literal("tools"), Type.Literal("skills"), Type.Literal("sessions"), Type.Literal("suites"), Type.Literal("scorers"), Type.Literal("runs"), Type.Literal("run"), Type.Literal("scores")], { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" }),
-  group: Type.Optional(Type.Union([Type.Literal("tool"), Type.Literal("model"), Type.Literal("extension"), Type.Literal("worker")], { description: "tools: further split by provider/model, extension or worker host" })),
+  view: Type.Unsafe<(typeof VIEWS)[number]>(StringEnum(VIEWS, { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" })),
+  group: Type.Optional(Type.Unsafe<Group>(StringEnum(GROUPS, { description: "tools: further split by provider/model, extension or worker host" }))),
   period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
   project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),
   id: Type.Optional(Type.String({ maxLength: 200, description: "run: the run id; scores: a target (session:<id> or trial:<id>)" })),
@@ -157,12 +175,12 @@ export default function (pi: ExtensionAPI) {
     const judges = picked.map((scorer) => {
       const spec = params.judge ?? scorer.judge ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
       if (!spec) throw new Error(`scorer ${scorer.name} has no judge and the session has no model`);
-      const slash = spec.indexOf("/");
-      const model = slash > 0 ? ctx.modelRegistry.find(spec.slice(0, slash), spec.slice(slash + 1)) : undefined;
+      const parsed = parseModel(spec);
+      const model = parsed ? ctx.modelRegistry.find(parsed.provider, parsed.modelId) : undefined;
       if (!model) throw new Error(`judge model ${spec} is not known`);
       return { scorer, model: model as Model<Api> };
     });
-    await approve(ctx, "Score with an LLM judge?", `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`);
+    await approve(ctx, "Score with an LLM judge?", `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`, signal);
     const lines: string[] = [];
     for (const { scorer, model } of judges) {
       signal?.throwIfAborted();
@@ -179,7 +197,7 @@ export default function (pi: ExtensionAPI) {
     const runtime = await bridgeRuntime(ModelRuntime, ctx.modelRegistry);
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
-    await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"));
+    await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"), signal);
     const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark"), onProgress: onUpdate }, suite, scorers, signal);
     const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
     return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;

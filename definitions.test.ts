@@ -44,6 +44,7 @@ test("a suite needs configs and a budget; trial count and repetitions are bounde
 
 test("a scorer is frontmatter and a rubric", () => {
   assert.deepEqual(parseScorer("correctness.md", "---\ndescription: Did it work\njudge: p/j\n---\nScore 10 when it works.\n"), { name: "correctness", description: "Did it work", judge: "p/j", rubric: "Score 10 when it works." });
+  assert.deepEqual(parseScorer("bom.md", "\uFEFF---\ndescription: With BOM\n---\nRubric text.\n"), { name: "bom", description: "With BOM", rubric: "Rubric text." });
   assert.throws(() => parseScorer("x.md", "no frontmatter"), /frontmatter/);
   assert.throws(() => parseScorer("x.md", "---\ndescription: d\n---\n"), /rubric/);
 });
