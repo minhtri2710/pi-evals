@@ -14,8 +14,11 @@ const MACHINE = { memory: "4G", cpus: 4, disk: "16G" };
 /** How long a stopped session may take to end before its VM is closed under it. */
 const STOP_GRACE_MS = 20_000;
 const SETUP_MS = 5 * 60_000;
-/** How much of the guest's requests may wait for an answer at once; one beyond it is refused. */
-const MAX_OPEN_BYTES = 256 * 1024 * 1024, MAX_OPEN_REQUESTS = 256;
+/**
+ * How much of the guest's requests may wait for an answer at once; one beyond it is refused. A swarm has at most 16
+ * workers. The count also bounds what a guest could overspend with requests that cost more than the budget weighed.
+ */
+const MAX_OPEN_BYTES = 256 * 1024 * 1024, MAX_OPEN_REQUESTS = 32;
 const short = (text: unknown) => String(text).slice(0, 2000);
 
 /**
@@ -87,7 +90,7 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
       openBytes += bytes;
       let message: AssistantMessage;
       try {
-        message = await run.runtime.streamSimple(model, requestContext(context), { ...requestOptions(options), signal: flight.signal }).result();
+        message = await run.runtime.streamSimple(model, requestContext(context, model), { ...requestOptions(options), signal: flight.signal }).result();
         // What an aborted request had written so far comes without its usage: the guest does not get it uncounted.
         if (flight.signal.aborted) message = { ...refusal(model, "aborted"), stopReason: "aborted" };
       } catch (error) { message = refusal(model, short(error instanceof Error ? error.message : error)); }

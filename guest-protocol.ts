@@ -28,7 +28,7 @@ const OPTIONS: Record<string, (value: unknown) => boolean> = {
   cacheRetention: (value) => ["none", "short", "long"].includes(value as string),
   sessionId: (value) => typeof value === "string",
   disableContinuation: (value) => typeof value === "boolean",
-  toolChoice: (value) => typeof value === "string" || (typeof value === "object" && value !== null),
+  toolChoice: (value) => ["auto", "none", "any", "required"].includes(value as string),
   reasoning: (value) => LEVELS.includes(value as string),
 };
 /** Read by the guest to send and again by the host, which trusts nothing the guest sent. */
@@ -42,13 +42,33 @@ const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens
 const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /** The content blocks pi-ai's types give each role. An adapter may send any other as a file, which no estimate here covers. */
 const BLOCKS: Record<Message["role"], readonly string[]> = { system: ["text"], user: ["text", "image"], assistant: ["text", "thinking", "toolCall"], toolResult: ["text", "image"] };
+/** How much text the repeated tool names of one request may add. */
+const MAX_REPEATED = 1_000_000;
+/** The characters pi-ai adds where a model takes tool changes in place: each later addition names every tool still removed again. */
+function repeatedNames(messages: readonly Message[]): number {
+  const removed = new Set<string>();
+  let held = 0, total = 0;
+  for (const message of messages) {
+    if (message.role !== "system") continue;
+    const added = (message.toolsAdded ?? []).map((tool) => String(tool.name));
+    for (const name of added) if (removed.delete(name)) held -= name.length + 2;
+    if (added.length) total += held + 300;
+    for (const tool of message.toolsRemoved ?? []) { const name = String(tool.name); if (!added.includes(name) && !removed.has(name)) { removed.add(name); held += name.length + 2; } }
+    if (total > MAX_REPEATED) throw new Error("the request changes its tools too often");
+  }
+  return total;
+}
+/** The Responses adapters send what a thinking signature holds as an input item of its own, so it may hold only reasoning. */
+function isReasoning(signature: unknown): boolean {
+  try { return !signature || JSON.parse(signature as string)?.type === "reasoning"; } catch { return false; }
+}
 const COUNTS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const;
 /**
  * The messages of a guest's request; the prompt and the tools are in them, and anything beside them is dropped. pi-ai
  * works the output limit out from their size and drops a limit that is not a number, so a usage that is not all counts
  * is replaced and messages whose size is not a number are refused.
  */
-export function requestContext(context: unknown): Context {
+export function requestContext(context: unknown, model: Pick<Model<Api>, "api">): Context {
   const given = (context as Context | null)?.messages;
   if (!Array.isArray(given)) throw new Error("the request has no messages");
   for (const { role, content } of given as Message[]) {
@@ -56,6 +76,11 @@ export function requestContext(context: unknown): Context {
     if (typeof content === "string" && (role === "user" || role === "system")) continue;
     if (!Array.isArray(content) || !content.every((block) => BLOCKS[role].includes(block?.type) && (block.type !== "image" || IMAGES.includes(block.mimeType)))) throw new Error(`the request holds ${role} content of an unknown type`);
   }
+  for (const message of given as Message[]) {
+    if (message.role !== "assistant" || message.api !== model.api || !model.api.includes("responses")) continue;
+    if (!message.content.every((block) => block.type !== "thinking" || isReasoning(block.thinkingSignature))) throw new Error("the request holds a thinking signature that is not reasoning");
+  }
+  repeatedNames(given as Message[]);
   const messages = (given as Message[]).map((message) => message.role === "assistant" && !COUNTS.every((key) => Number.isFinite(message.usage?.[key]) && message.usage[key] >= 0) ? { ...message, usage: NO_USAGE } : message);
   if (!Number.isFinite(estimateContextTokens(messages.map((message) => message.role === "assistant" ? { ...message, usage: NO_USAGE } : message)).tokens)) throw new Error("the request's messages are malformed");
   return { messages };
@@ -70,5 +95,5 @@ export function weighed(context: Context): Context {
   // Only where a provider sends an image: an object that calls itself one elsewhere, as in a tool call's arguments, is sent as text.
   const content = (message: Message) => (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content) ? message.content.map((block) => block?.type === "image" ? image : block) : message.content;
   const text = JSON.stringify(context.messages.map((message) => ({ ...message, content: content(message), usage: undefined, details: undefined })));
-  return { messages: [{ role: "user", content: text, timestamp: 0 }] };
+  return { messages: [{ role: "user", content: text + "n".repeat(repeatedNames(context.messages)), timestamp: 0 }] };
 }
