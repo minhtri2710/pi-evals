@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
 import { createAgentSession, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, createExtensionRuntime, DefaultPackageManager, DefaultResourceLoader, getAgentDir, type ModelRuntime, type ResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { budgetedStream, capRequest } from "@minhtri2710/pi-durable-shared/budget";
+import { capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, emptyLoader, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -15,6 +15,7 @@ import type { BenchMode, Config, Scorer, Suite, Task } from "./definitions.ts";
 import { digest, judge, type Complete } from "./judge.ts";
 import { collectSessionMetrics, computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
 import { transaction, withStore } from "./store.ts";
+import { budgetedRuntime } from "./trial-budget.ts";
 
 export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "cancelled";
 export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
@@ -27,7 +28,7 @@ export type BenchDeps = {
   runtime: ModelRuntime;
   /** Where trial clones are made; the system temp directory by default. */
   workRoot?: string;
-  /** Called once per trial and per judge call with the usage it spent, by model. */
+  /** Called for each model a trial used, its workers' included, and for each judge call, with the usage it spent. */
   report?: (provider: string, model: string, usage: Usage) => void;
   onProgress?: (line: string) => void;
   /** Custom resource loader for non-solo modes (used by deterministic unit tests). */
@@ -130,6 +131,7 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
     await need(config.model, `config ${config.name}`);
     if (config.verifierModel) await need(config.verifierModel, `verifier of config ${config.name}`);
     const mode = modeOf(config);
+    if (mode !== "solo" && !suite.limits.allowHostWorkers) problems.push(`config ${config.name}: the workers of mode ${mode} run on this computer without a sandbox (set limits.allowHostWorkers: true to run it anyway)`);
     if (mode !== "solo" && (config.extensions !== undefined || !options?.skipAutoExtensionCheck)) {
       const exts = await resolveExtensions(config, { agentDir: options?.agentDir, siblingRoot: options?.siblingRoot });
       if (!exts.length) {
@@ -171,7 +173,7 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
  * scorers. A trial works in a fresh clone of the task's repository at the pinned commit (no remote, removed afterwards)
  * with an SDK session that loads no extensions, skills, context files or prompt templates, so only the model and
  * thinking level differ between configs. Setup, the agent's bash and the checks each run in a Gondolin microVM of their own over the clone (see sandbox.ts): setup with public HTTP(S) to fetch dependencies, bash without network, the checks with it only when the task sets `network`. The run stops when its spend reaches the budget, at the first response that
- * reaches it; a trial also stops at its turn and time limits. Cancelling aborts the trial in flight and its commands.
+ * reaches it, a worker's included; a trial also stops at its turn and time limits. Cancelling aborts the trial in flight and its commands.
  */
 export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Scorer[], external?: AbortSignal): Promise<RunOutcome> {
   if (active.size) throw new Error(`benchmark ${[...active.keys()].join(", ")} is already running in this process; one runs at a time`);
@@ -217,6 +219,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
   const agentDir = await mkdtemp(join(deps.workRoot ?? tmpdir(), "pi-evals-agent-"));
   const mode = modeOf(config), nonSolo = mode !== "solo", sessionDir = join(agentDir, "sessions");
   let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined, configBudgetHit = false;
+  const byModel = new Map<string, { model: Model<Api>; usage: Usage }>();
   let usage = zeroUsage(), turns = 0, toolCalls = 0, toolErrors = 0, lastStop: string | undefined, diffStat: string | undefined;
   let sessionMetrics: SessionMetrics | undefined;
   const checks: Check[] = [];
@@ -265,17 +268,33 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
       }
       const extensionTools = nonSolo ? new Set(resourceLoader.getExtensions().extensions.flatMap((ext) => [...ext.tools.keys()])) : new Set<string>();
       const sessionTools = nonSolo ? [...new Set([...task.tools, ...extensionTools])] : task.tools;
-      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime: deps.runtime, resourceLoader, tools: sessionTools, customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)), sessionManager, settingsManager });
+      const trialTokens = () => usage.totalTokens || (usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
+      let halt = (reason: TrialStatus) => { stop ??= reason; };
+      // The one place a trial's spending is counted: the session's requests and its workers'.
+      const modelRuntime = budgetedRuntime(deps.runtime, {
+        remaining: () => Math.min(suite.limits.maxCostUsd - spent(), config.maxCostUsd !== undefined ? config.maxCostUsd - usage.cost.total : Infinity),
+        stopped: () => stop && `the trial stopped (${stop})`,
+        refused: (reason) => {
+          if (config.maxCostUsd !== undefined && config.maxCostUsd - usage.cost.total < suite.limits.maxCostUsd - spent()) configBudgetHit = true;
+          error ??= reason;
+          halt("budget");
+        },
+        settled: (used, message) => {
+          if (!message.usage) return;
+          usage = addUsage(usage, message.usage);
+          const key = modelKey(used), known = byModel.get(key);
+          byModel.set(key, { model: used, usage: addUsage(known?.usage ?? zeroUsage(), message.usage) });
+          spend(Number(message.usage.cost?.total) || 0);
+          if (stop) return;
+          if (spent() >= suite.limits.maxCostUsd) halt("budget");
+          else if (config.maxCostUsd !== undefined && usage.cost.total >= config.maxCostUsd) { configBudgetHit = true; error ??= `config ${config.name} cost budget $${config.maxCostUsd} reached`; halt("budget"); }
+          else if (config.maxTokens !== undefined && trialTokens() >= config.maxTokens) { configBudgetHit = true; error ??= `config ${config.name} token budget ${config.maxTokens} reached`; halt("budget"); }
+        },
+      });
+      const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime, resourceLoader, tools: sessionTools, customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)), sessionManager, settingsManager });
       const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name) && !extensionTools.has(name));
       if (extra.length) { session.dispose(); await agentBox.close(); throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`); }
-      const halt = (reason: TrialStatus) => { stop ??= reason; void session.abort(); };
-      const trialTokens = () => usage.totalTokens || (usage.input + usage.output + usage.cacheRead + usage.cacheWrite);
-      const remainingCost = () => Math.min(suite.limits.maxCostUsd - spent(), config.maxCostUsd !== undefined ? config.maxCostUsd - usage.cost.total : Infinity);
-      session.agent.streamFunction = budgetedStream(session.agent.streamFunction, remainingCost, (reason) => {
-        if (config.maxCostUsd !== undefined && config.maxCostUsd - usage.cost.total < suite.limits.maxCostUsd - spent()) configBudgetHit = true;
-        error ??= reason;
-        halt("budget");
-      });
+      halt = (reason) => { stop ??= reason; void session.abort(); };
       const onAbort = () => halt("cancelled");
       const timer = setTimeout(() => halt("timeout"), limitMs);
       timer.unref?.();
@@ -284,12 +303,8 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
         if (event.type === "message_end" && event.message.role === "assistant") {
           turns++;
           lastStop = event.message.stopReason;
-          if (event.message.stopReason === "error") error = event.message.errorMessage;
-          if (event.message.usage) { usage = addUsage(usage, event.message.usage); spend(Number(event.message.usage.cost?.total) || 0); }
-          if (spent() >= suite.limits.maxCostUsd) { configBudgetHit = false; halt("budget"); }
-          else if (config.maxCostUsd !== undefined && usage.cost.total >= config.maxCostUsd) { configBudgetHit = true; error ??= `config ${config.name} cost budget $${config.maxCostUsd} reached`; halt("budget"); }
-          else if (config.maxTokens !== undefined && trialTokens() >= config.maxTokens) { configBudgetHit = true; error ??= `config ${config.name} token budget ${config.maxTokens} reached`; halt("budget"); }
-          else if (turns >= suite.limits.maxTurns && event.message.stopReason === "toolUse") halt("turn_limit");
+          if (event.message.stopReason === "error" && !stop) error = event.message.errorMessage;
+          if (turns >= suite.limits.maxTurns && event.message.stopReason === "toolUse") halt("turn_limit");
         } else if (event.type === "tool_execution_end" && !event.parentToolCallId) { toolCalls++; if (event.isError) toolErrors++; }
       });
       try { if (!stop) await session.prompt(task.prompt); }
@@ -299,25 +314,13 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
         signal.removeEventListener("abort", onAbort);
         unsubscribe();
         messages = [...session.messages];
+        // Extensions stop their workers here, so none outlives its trial: dispose() alone tells them nothing.
+        if (nonSolo) await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
         session.dispose();
         // Ends whatever the agent left running before the checks and host git read the workspace.
         await agentBox.close();
-        if (nonSolo) {
-          sessionMetrics = await collectSessionMetrics(sessionDir);
-          const workerUsage: Usage = {
-            input: sessionMetrics.workerInput,
-            output: sessionMetrics.workerOutput,
-            cacheRead: sessionMetrics.workerCacheRead,
-            cacheWrite: sessionMetrics.workerCacheWrite,
-            totalTokens: sessionMetrics.workerTokens,
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: sessionMetrics.workerCostUsd },
-          };
-          if (workerUsage.totalTokens || workerUsage.cost.total) {
-            usage = addUsage(usage, workerUsage);
-            spend(workerUsage.cost.total);
-          }
-        }
-        if (usage.totalTokens || usage.cost.total) deps.report?.(model.provider, model.id, usage);
+        if (nonSolo) sessionMetrics = await collectSessionMetrics(sessionDir);
+        for (const item of byModel.values()) if (item.usage.totalTokens || item.usage.cost.total) deps.report?.(item.model.provider, item.model.id, item.usage);
       }
       if (stop !== "cancelled") {
         if (task.checks.length) {

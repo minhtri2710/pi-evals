@@ -51,7 +51,7 @@ Suite fields: `description`, `tasks` (all task files when omitted), `configs`, `
 
 Config fields: `name`, `model`, `thinking` (default `medium`), `maxCostUsd`, `maxTokens`, `mode`, `extensions`, `verifierModel`.
 
-Limits: `maxCostUsd` (required), `maxTurns` (40), `trialMinutes` (20), `checkMinutes` (10), `allowUnpriced`. A suite plans at most 200 trials.
+Limits: `maxCostUsd` (required), `maxTurns` (40), `trialMinutes` (20), `checkMinutes` (10), `allowUnpriced`, `allowHostWorkers`. A suite plans at most 200 trials.
 
 Task fields: `repo`, `commit`, `prompt`, `setup`, `checks`, `tools`, `network`.
 
@@ -64,6 +64,8 @@ The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidd
 A trial's commands run in Gondolin microVMs (small virtual machines): setup, the agent's bash and the checks each in a VM of its own that sees only the trial's clone (writable, its git metadata read-only) and a per-trial scratch directory, none of your home, environment or the host's loopback. Setup gets public HTTP(S) to fetch dependencies, the agent never gets network, and checks get public HTTP(S) only when the task sets `network: true`.
 
 The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. It builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
+
+This holds for `mode: solo`, the default. In the teamwork and swarm modes the workers and the checks they run are not in a VM: they run on your computer with your rights. Such a suite is refused unless it sets `limits.allowHostWorkers: true`, and the question before the run says so. Set it only for repositories and prompts you trust.
 
 Where a VM cannot start, a run is refused before anything runs or is spent.
 
@@ -85,6 +87,8 @@ Overshoot that remains, and its bound:
 - Providers that enforce a minimum output cap (OpenAI Responses: 16 tokens) stay under the 256-token floor.
 
 So one request can overshoot by about its own input share beyond the estimate. For a model without a catalog price (`allowUnpriced`), nothing is capped.
+
+Requests of teamwork and swarm workers count too, each before it is sent. While requests run side by side, the most each may cost is set aside, and one that no longer fits waits until another has finished. When a trial ends its workers are stopped.
 
 Judge requests are capped the same way, against the same remaining budget.
 

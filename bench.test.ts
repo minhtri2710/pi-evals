@@ -53,7 +53,7 @@ async function setup(cost = 0.01) {
   const reported: { model: string; cost: number }[] = [];
   return { faux, caps, runtime, root, repo, data, work, first, reported, deps: { dataDir: data, runtime, workRoot: work, report: (provider: string, model: string, usage: any) => reported.push({ model: `${provider}/${model}`, cost: usage.cost.total }) } };
 }
-const limits = { maxCostUsd: 10, maxTurns: 10, trialMinutes: 1, checkMinutes: 1, allowUnpriced: false };
+const limits = { maxCostUsd: 10, maxTurns: 10, trialMinutes: 1, checkMinutes: 1, allowUnpriced: false, allowHostWorkers: true };
 const task = (repo: string, commit: string, extra: Partial<Task> = {}): Task => ({ name: "t1", repo, commit, prompt: "make out.txt", setup: [], checks: ["test -f out.txt", "grep -qx one a.txt"], tools: ["read", "write"], network: false, ...extra });
 const suite = (tasks: Task[], extra: Partial<Suite> = {}): Suite => ({ name: "s", description: "", tasks, configs: [{ name: "a", model: "faux/a", thinking: "off" }, { name: "b", model: "faux/b", thinking: "off" }], repetitions: 1, scorers: [], limits, ...extra });
 const writes = () => fauxAssistantMessage([fauxToolCall("write", { path: "out.txt", content: "x" })], { stopReason: "toolUse" });
@@ -285,6 +285,15 @@ test("deps.report runs in finally when usage > 0 even if an error occurred durin
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("preflight refuses teamwork and swarm configs, whose workers are not sandboxed, unless the suite allows them", async () => {
+  const s = await setup();
+  try {
+    const check = (allowHostWorkers: boolean) => preflight(s.runtime, suite([task(s.repo, "0".repeat(40))], { configs: [{ name: "sw", model: "faux/a", thinking: "off", mode: "swarm", extensions: [join(s.repo, "a.txt")] }], limits: { ...limits, allowHostWorkers } }), []).then(() => "", (error) => String(error));
+    assert.match(await check(false), /config sw: the workers of mode swarm run on this computer without a sandbox \(set limits\.allowHostWorkers: true/);
+    assert.doesNotMatch(await check(true), /without a sandbox/);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("preflight validates verifierModel and extension paths for non-solo modes", async () => {
   const s = await setup();
   try {
@@ -313,6 +322,8 @@ test("non-solo mode loads extension tools via loadResourceLoader, collects worke
           const sessionDir = ctx.sessionManager.getSessionDir();
           const sessionId = ctx.sessionManager.getSessionId();
           const hash = createHash("sha256").update(sessionId).digest("hex").slice(0, 24);
+          // A worker's own request, which reaches the model through the session's registry, as durable workers do.
+          await ctx.modelRegistry.streamSimple(ctx.modelRegistry.find("faux", "b"), { messages: [{ role: "user", content: "work", timestamp: 0 }] }).result();
           // Write a worker usage entry and a durable swarm board SQLite file.
           await writeFile(join(sessionDir, "worker-usage.jsonl"), JSON.stringify({
             type: "usage",
@@ -366,6 +377,7 @@ test("non-solo mode loads extension tools via loadResourceLoader, collects worke
 
     s.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("swarm_stub", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage("worker answer"),
       writes(),
       fauxAssistantMessage("done"),
     ]);
@@ -379,10 +391,10 @@ test("non-solo mode loads extension tools via loadResourceLoader, collects worke
     assert.equal(outcome.status, "done", outcome.error);
     assert.equal(sawAppendPrompt, true);
     assert.equal(outcome.trials[0]!.status, "passed");
-    // 3 coordinator turns * $0.01 + $0.25 worker usage = $0.28 (not double-counted).
-    assert.equal(Number(outcome.spentUsd.toFixed(4)), 0.28);
-    assert.equal(Number(outcome.trials[0]!.costUsd.toFixed(4)), 0.28);
-    assert.equal(Number(s.reported[0]!.cost.toFixed(4)), 0.28);
+    // 3 coordinator turns and 1 worker request at $0.01, counted as they are made; the session file's record adds nothing.
+    assert.equal(Number(outcome.spentUsd.toFixed(4)), 0.04);
+    assert.equal(Number(outcome.trials[0]!.costUsd.toFixed(4)), 0.04);
+    assert.deepEqual(s.reported.map((item) => [item.model, Number(item.cost.toFixed(4))]), [["faux/a", 0.03], ["faux/b", 0.01]]);
     assert.equal(outcome.trials[0]!.mode, "swarm");
     assert.equal(outcome.trials[0]!.metrics?.workerTokens, 300);
     assert.equal(outcome.trials[0]!.metrics?.workerCostUsd, 0.25);
