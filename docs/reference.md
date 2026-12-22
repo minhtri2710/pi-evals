@@ -94,7 +94,7 @@ Judge requests are capped the same way, against the same remaining budget.
 
 ## Tool report without Pi
 
-`tools-report.ts` prints tool statistics without a Pi session. Run it in the installed copy, `~/.pi/agent/git/github.com/minhtri2710/pi-evals`, after `npm install --legacy-peer-deps` there.
+`tools-report.ts` prints tool statistics without a Pi session. Run it in the installed copy, `~/.pi/agent/git/github.com/minhtri2710/pi-evals`. It uses the Pi you have installed.
 
 ```sh
 node tools-report.ts --period 7d --format text

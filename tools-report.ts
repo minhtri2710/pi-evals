@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { SettingsManager } from "@earendil-works/pi-coding-agent";
-import { commandStats, formatCommands, formatLowUse, formatTools, indexSessions, lowUseTools, toolStats, type Group } from "./analytics.ts";
-import { evalsDir, periodFilter, sessionsRoot } from "./index.ts";
-import { withStore, withStoreAsync } from "./store.ts";
+import { usePiModules } from "@minhtri2710/pi-durable-shared/pi-modules";
+import type { Group } from "./analytics.ts";
 
 /**
  * pi-evals-tools: tool telemetry outside a Pi session, for a host command such as a factory's inputs. It indexes the
@@ -29,6 +27,11 @@ try {
   const below = count(values.below, 5, "--below"), limit = count(values.limit, 50, "--limit");
   const names = values.tools === undefined ? undefined : values.tools.split(",").map((name) => name.trim());
   if (names && (!names.length || names.some((name) => !name))) throw new Error("--tools must be a comma-separated list of tool names");
+  usePiModules();
+  const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const { commandStats, formatCommands, formatLowUse, formatTools, indexSessions, lowUseTools, toolStats } = await import("./analytics.ts");
+  const { evalsDir, periodFilter, sessionsRoot } = await import("./index.ts");
+  const { withStore, withStoreAsync } = await import("./store.ts");
   const filter = periodFilter(values.period, undefined);
   const root = sessionsRoot({ sessionDir: SettingsManager.create(process.cwd()).getSessionDir() });
   await withStoreAsync(evalsDir(), (db) => indexSessions(db, root, controller.signal));
