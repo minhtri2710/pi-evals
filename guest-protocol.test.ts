@@ -29,6 +29,8 @@ test("a guest's messages reach the provider as they are unless their size is no 
   const image = (size: number) => ({ messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "a".repeat(size) }], timestamp: 1 }] });
   assert.equal(cost(image(10)), cost(image(1e6)));
   for (const mimeType of ["text/plain", "application/pdf", "image/png; x", ["image/png"], undefined]) for (const role of ["user", "toolResult"]) assert.throws(() => requestContext({ messages: [{ role, content: [{ type: "image", mimeType, data: "eA==" }], timestamp: 1 }] }), /unknown type/);
+  for (const [role, type] of [["user", "file"], ["user", "toolCall"], ["toolResult", "document"], ["assistant", "image"], ["system", "image"], ["developer", "text"], ["constructor", "text"]]) assert.throws(() => requestContext({ messages: [{ role, content: [{ type, mimeType: "image/png", data: "eA==", text: "x" }], usage: usage({}), timestamp: 1 }] }), /unknown (type|role)/, `${role} ${type}`);
+  assert.throws(() => requestContext({ messages: [{ role: "user", content: { type: "file" }, timestamp: 1 }] }), /unknown type/);
   const posing = { type: "image", data: "x".repeat(350_000) };
   for (const message of [
     { role: "assistant", content: [{ type: "toolCall", id: "1", name: "t", arguments: { posing } }], usage: usage({}), timestamp: 1 },
