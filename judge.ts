@@ -6,7 +6,9 @@ export type Verdict = { score: number; rationale: string; findings: string[]; co
 
 const MAX_DIGEST = 80_000, HEAD = 20_000;
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}… [${text.length - max} more characters]` : text;
-const textOf = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((part: { type?: unknown; text?: unknown } | null) => part?.type === "text" ? [String(part.text)] : part?.type === "image" ? ["[image]"] : []).join("\n") : "";
+/** A value as text; String() would run, or trip over, the toString of an object a sandboxed session sent. */
+const plain = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value) ?? "";
+const textOf = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((part: { type?: unknown; text?: unknown } | null) => part?.type === "text" ? [plain(part.text)] : part?.type === "image" ? ["[image]"] : []).join("\n") : "";
 
 /**
  * The transcript a judge reads: user and assistant text, tool calls with clipped arguments and clipped results. System
@@ -23,9 +25,9 @@ export function digest(messages: readonly unknown[]): string {
     else if (message?.role === "assistant") {
       const text = textOf(message.content);
       if (text.trim()) lines.push(`ASSISTANT: ${clip(text, 8000)}`);
-      for (const part of (Array.isArray(message.content) ? message.content : []) as DigestPart[]) if (part?.type === "toolCall") lines.push(`CALL ${part.name}(${clip(JSON.stringify(part.arguments ?? {}), 600)})`);
-      if (message.stopReason === "error" || message.stopReason === "aborted") lines.push(`ASSISTANT STOPPED: ${message.stopReason}${message.errorMessage ? ` ${clip(String(message.errorMessage), 300)}` : ""}`);
-    } else if (message?.role === "toolResult") lines.push(`RESULT ${message.toolName}${message.isError ? " [error]" : ""}: ${clip(textOf(message.content), 1000)}`);
+      for (const part of (Array.isArray(message.content) ? message.content : []) as DigestPart[]) if (part?.type === "toolCall") lines.push(`CALL ${plain(part.name)}(${clip(JSON.stringify(part.arguments ?? {}), 600)})`);
+      if (message.stopReason === "error" || message.stopReason === "aborted") lines.push(`ASSISTANT STOPPED: ${message.stopReason}${message.errorMessage ? ` ${clip(plain(message.errorMessage), 300)}` : ""}`);
+    } else if (message?.role === "toolResult") lines.push(`RESULT ${plain(message.toolName)}${message.isError ? " [error]" : ""}: ${clip(textOf(message.content), 1000)}`);
   }
   const all = lines.join("\n");
   return all.length <= MAX_DIGEST ? all : `${all.slice(0, HEAD)}\n… [${all.length - MAX_DIGEST} characters left out] …\n${all.slice(all.length - (MAX_DIGEST - HEAD))}`;
