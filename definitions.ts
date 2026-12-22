@@ -10,12 +10,12 @@ export type Scorer = { name: string; description: string; judge?: string; rubric
 export type Config = { name: string; model: string; thinking: Thinking; maxCostUsd?: number; maxTokens?: number; mode?: BenchMode; extensions?: string[]; verifierModel?: string };
 /**
  * A task pinned to a repository commit: `setup` runs in a fresh clone at `commit` before the agent, the agent gets the
- * prompt there, then `checks` run there. Setup, the agent's bash and the checks run in microVMs over the clone (see
- * sandbox.ts); setup has public HTTP(S), `network` gives it to the checks, and the agent never has network.
+ * prompt there, then `checks` run there. Setup, the agent's bash (with teamwork or swarm, its whole session) and the
+ * checks run in microVMs over the clone (see sandbox.ts); setup has public HTTP(S), `network` gives it to the checks, and the agent never has network.
  */
 export type Task = { name: string; repo: string; commit: string; prompt: string; setup: string[]; checks: string[]; tools: string[]; network: boolean };
 export type Suite = { name: string; description: string; tasks: Task[]; configs: Config[]; repetitions: number; scorers: string[]; judge?: string; limits: Limits };
-export type Limits = { maxCostUsd: number; maxTurns: number; trialMinutes: number; checkMinutes: number; allowUnpriced: boolean; /** Lets teamwork and swarm configs run: their workers are not sandboxed. */ allowHostWorkers: boolean };
+export type Limits = { maxCostUsd: number; maxTurns: number; trialMinutes: number; checkMinutes: number; allowUnpriced: boolean; };
 
 export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Thinking = (typeof THINKING)[number];
@@ -88,16 +88,14 @@ export function parseSuite(suiteName: string, source: string, tasks: Map<string,
   if (!configs.length) fail(where, "needs at least one config");
   if (new Set(configs.map((config) => config.name)).size !== configs.length) fail(where, "config names must be unique");
   const limitsRaw = object(raw.limits, `${where} limits`);
-  only(limitsRaw, ["maxCostUsd", "maxTurns", "trialMinutes", "checkMinutes", "allowUnpriced", "allowHostWorkers"], `${where} limits`);
+  only(limitsRaw, ["maxCostUsd", "maxTurns", "trialMinutes", "checkMinutes", "allowUnpriced"], `${where} limits`);
   if (limitsRaw.allowUnpriced !== undefined && typeof limitsRaw.allowUnpriced !== "boolean") fail(`${where} limits.allowUnpriced`, "must be true or false");
-  if (limitsRaw.allowHostWorkers !== undefined && typeof limitsRaw.allowHostWorkers !== "boolean") fail(`${where} limits.allowHostWorkers`, "must be true or false");
   const limits: Limits = {
     maxCostUsd: bounded(limitsRaw.maxCostUsd, `${where} limits.maxCostUsd`, 0.01, 1000),
     maxTurns: bounded(limitsRaw.maxTurns, `${where} limits.maxTurns`, 1, 500, 40),
     trialMinutes: bounded(limitsRaw.trialMinutes, `${where} limits.trialMinutes`, 1, 240, 20),
     checkMinutes: bounded(limitsRaw.checkMinutes, `${where} limits.checkMinutes`, 1, 60, 10),
     allowUnpriced: limitsRaw.allowUnpriced === true,
-    allowHostWorkers: limitsRaw.allowHostWorkers === true,
   };
   const repetitions = bounded(raw.repetitions, `${where} repetitions`, 1, MAX_REPETITIONS, 1);
   if (!Number.isInteger(repetitions) || !Number.isInteger(limits.maxTurns)) fail(where, "repetitions and limits.maxTurns must be whole numbers");

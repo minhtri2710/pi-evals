@@ -26,7 +26,7 @@ test("a suite needs configs and a budget; trial count and repetitions are bounde
   const base = "configs:\n  - { name: a, model: p/m }\nlimits: { maxCostUsd: 2 }\n";
   const suite = parseSuite("s", base, tasks);
   assert.deepEqual(suite.configs, [{ name: "a", model: "p/m", thinking: "medium" }]);
-  assert.deepEqual(suite.limits, { maxCostUsd: 2, maxTurns: 40, trialMinutes: 20, checkMinutes: 10, allowUnpriced: false, allowHostWorkers: false });
+  assert.deepEqual(suite.limits, { maxCostUsd: 2, maxTurns: 40, trialMinutes: 20, checkMinutes: 10, allowUnpriced: false });
   assert.equal(suite.repetitions, 1);
   assert.throws(() => parseSuite("s", "configs:\n  - { name: a, model: p/m }\n", tasks), /limits: must be a mapping/);
   assert.throws(() => parseSuite("s", base.replace("p/m", "pm"), tasks), /provider\/model/);

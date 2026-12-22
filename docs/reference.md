@@ -51,7 +51,7 @@ Suite fields: `description`, `tasks` (all task files when omitted), `configs`, `
 
 Config fields: `name`, `model`, `thinking` (default `medium`), `maxCostUsd`, `maxTokens`, `mode`, `extensions`, `verifierModel`.
 
-Limits: `maxCostUsd` (required), `maxTurns` (40), `trialMinutes` (20), `checkMinutes` (10), `allowUnpriced`, `allowHostWorkers`. A suite plans at most 200 trials.
+Limits: `maxCostUsd` (required), `maxTurns` (40), `trialMinutes` (20), `checkMinutes` (10), `allowUnpriced`. A suite plans at most 200 trials.
 
 Task fields: `repo`, `commit`, `prompt`, `setup`, `checks`, `tools`, `network`.
 
@@ -65,7 +65,7 @@ A trial's commands run in Gondolin microVMs (small virtual machines): setup, the
 
 The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. It builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
 
-This holds for `mode: solo`, the default. In the teamwork and swarm modes the workers and the checks they run are not in a VM: they run on your computer with your rights. Such a suite is refused unless it sets `limits.allowHostWorkers: true`, and the question before the run says so. Set it only for repositories and prompts you trust.
+In the teamwork and swarm modes the whole session runs in one VM without network: Pi, the mode's extension, its workers, and the git commands and checks they run. That VM also sees, read-only, the packages of pi-evals, Pi and the extension. It works on its own copy of the git metadata. Your keys stay on your computer: the VM asks for each model request, and pi-evals makes it, only for the config's `model` and `verifierModel`, and counts it toward the budget. The VM gets up to 4 GB of memory.
 
 Where a VM cannot start, a run is refused before anything runs or is spent.
 
