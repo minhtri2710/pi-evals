@@ -28,4 +28,9 @@ test("a guest's messages reach the provider as they are unless their size is no 
   assert.ok(cost(signed) > 0.125, "text in an uncounted field is counted");
   const image = (size: number) => ({ messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "a".repeat(size) }], timestamp: 1 }] });
   assert.equal(cost(image(10)), cost(image(1e6)));
+  const posing = { type: "image", data: "x".repeat(350_000) };
+  for (const message of [
+    { role: "assistant", content: [{ type: "toolCall", id: "1", name: "t", arguments: { posing } }], usage: usage({}), timestamp: 1 },
+    { role: "system", content: "", toolsAdded: [{ name: "t", description: "", parameters: { posing } }], timestamp: 1 },
+  ]) assert.ok(cost({ messages: [message] }) > 0.125, "text that calls itself an image is counted");
 });

@@ -58,6 +58,8 @@ export function requestContext(context: unknown): Context {
  */
 export function weighed(context: Context): Context {
   const image = "i".repeat(4800);
-  const text = JSON.stringify(context.messages.map((message) => ({ ...message, usage: undefined, details: undefined })), (_key, value) => value?.type === "image" ? image : value);
+  // Only where a provider sends an image: an object that calls itself one elsewhere, as in a tool call's arguments, is sent as text.
+  const content = (message: Message) => (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content) ? message.content.map((block) => block?.type === "image" ? image : block) : message.content;
+  const text = JSON.stringify(context.messages.map((message) => ({ ...message, content: content(message), usage: undefined, details: undefined })));
   return { messages: [{ role: "user", content: text, timestamp: 0 }] };
 }
