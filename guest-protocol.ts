@@ -42,6 +42,13 @@ const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens
 const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /** The content blocks pi-ai's types give each role. An adapter may send any other as a file, which no estimate here covers. */
 const BLOCKS: Record<Message["role"], readonly string[]> = { system: ["text"], user: ["text", "image"], assistant: ["text", "thinking", "toolCall"], toolResult: ["text", "image"] };
+/** The text fields the adapters read, of a message, its blocks and its tools: each is a string where it is there, as an adapter may take another value for something else than was weighed. */
+const TEXTS = ["text", "thinking", "data", "id", "name", "namespace", "description", "api", "provider", "model", "responseId", "toolCallId", "toolName", "errorMessage", "argumentsError", "textSignature", "thinkingSignature", "thoughtSignature"];
+const REQUIRED: Record<string, readonly string[]> = { text: ["text"], thinking: ["thinking"], image: ["data"], toolCall: ["id", "name"], tool: ["name"], toolResult: ["toolCallId"] };
+function checkTexts(value: unknown, kind: string) {
+  const fields = value as Record<string, unknown> | null;
+  if (!fields || typeof fields !== "object" || TEXTS.some((key) => fields[key] !== undefined && typeof fields[key] !== "string") || REQUIRED[kind]?.some((key) => fields[key] === undefined)) throw new Error(`the request holds a malformed ${kind}`);
+}
 /** How much text the repeated tool names of one request may add. */
 const MAX_REPEATED = 1_000_000;
 /** The characters pi-ai adds where a model takes tool changes in place: each later addition names every tool still removed again. */
@@ -50,10 +57,10 @@ function repeatedNames(messages: readonly Message[]): number {
   let held = 0, total = 0;
   for (const message of messages) {
     if (message.role !== "system") continue;
-    const added = (message.toolsAdded ?? []).map((tool) => String(tool.name));
+    const added = new Set((message.toolsAdded ?? []).map((tool) => tool.name));
     for (const name of added) if (removed.delete(name)) held -= name.length + 2;
-    if (added.length) total += held + 300;
-    for (const tool of message.toolsRemoved ?? []) { const name = String(tool.name); if (!added.includes(name) && !removed.has(name)) { removed.add(name); held += name.length + 2; } }
+    if (added.size) total += held + 300;
+    for (const tool of message.toolsRemoved ?? []) if (!added.has(tool.name) && !removed.has(tool.name)) { removed.add(tool.name); held += tool.name.length + 2; }
     if (total > MAX_REPEATED) throw new Error("the request changes its tools too often");
   }
   return total;
@@ -71,10 +78,20 @@ const COUNTS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as 
 export function requestContext(context: unknown, model: Pick<Model<Api>, "api">): Context {
   const given = (context as Context | null)?.messages;
   if (!Array.isArray(given)) throw new Error("the request has no messages");
-  for (const { role, content } of given as Message[]) {
-    if (!Object.hasOwn(BLOCKS, role)) throw new Error("the request holds a message of an unknown role");
-    if (typeof content === "string" && (role === "user" || role === "system")) continue;
-    if (!Array.isArray(content) || !content.every((block) => BLOCKS[role].includes(block?.type) && (block.type !== "image" || IMAGES.includes(block.mimeType)))) throw new Error(`the request holds ${role} content of an unknown type`);
+  for (const message of given as Message[]) {
+    if (!Object.hasOwn(BLOCKS, message?.role)) throw new Error("the request holds a message of an unknown role");
+    checkTexts(message, message.role);
+    const { role, content } = message;
+    if (typeof content !== "string" || (role !== "user" && role !== "system")) {
+      if (!Array.isArray(content) || !content.every((block) => BLOCKS[role].includes(block?.type) && (block.type !== "image" || IMAGES.includes(block.mimeType)))) throw new Error(`the request holds ${role} content of an unknown type`);
+      for (const block of content) checkTexts(block, block.type);
+    }
+    if (role !== "system") continue;
+    for (const list of [message.toolsAdded, message.toolsRemoved]) {
+      if (list !== undefined && !Array.isArray(list)) throw new Error("the request holds a malformed tool list");
+      for (const tool of list ?? []) checkTexts(tool, "tool");
+    }
+    if (Object.values(message.sections ?? {}).some((section) => section !== null && typeof section !== "string")) throw new Error("the request holds a malformed section");
   }
   for (const message of given as Message[]) {
     if (message.role !== "assistant" || message.api !== model.api || !model.api.includes("responses")) continue;
