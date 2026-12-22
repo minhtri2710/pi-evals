@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { usePiModules } from "@minhtri2710/pi-durable-shared/pi-modules";
 import { readLines } from "@minhtri2710/pi-durable-shared/sandbox";
-import { type FromGuest, requestOptions, type ToGuest } from "./guest-protocol.ts";
+import type { FromGuest, ToGuest } from "./guest-protocol.ts";
 
 /**
  * Runs inside a trial's microVM (guest-session.ts starts it there): one Pi session with the mode's extensions, whose
@@ -15,7 +15,9 @@ process.stdout.write = process.stderr.write.bind(process.stderr) as typeof proce
 const send = (message: FromGuest) => new Promise<void>((resolve) => { write(`${JSON.stringify(message)}\n`, () => resolve()); });
 const text = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+// Before anything that imports a Pi package, as guest-protocol.ts does: an installed pi-evals has none of its own.
 usePiModules();
+const { requestOptions } = await import("./guest-protocol.ts");
 const { createAssistantMessageEventStream, createProvider, InMemoryCredentialStore } = await import("@earendil-works/pi-ai");
 const { createAgentSession, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = await import("@earendil-works/pi-coding-agent");
 const { collectSessionMetrics } = await import("./metrics.ts");
