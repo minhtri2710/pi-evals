@@ -11,17 +11,28 @@ export type FromGuest =
   | { type: "abort"; id: number }
   | { type: "turn"; stopReason: string; error?: string }
   | { type: "tool"; isError: boolean }
-  | { type: "end"; messages: unknown[]; metrics: SessionMetrics; error?: string };
+  | { type: "transcript"; messages: unknown[] }
+  | { type: "end"; metrics: SessionMetrics; error?: string };
 
 /**
  * What a guest may choose of a request. Where it goes and with which credentials is the host's to say, so a key,
- * header, URL or environment is not among them; neither are the callbacks and recorders that cannot cross.
+ * header, URL or environment is not among them; neither are samplingParams, which pi-ai lays over the whole request
+ * body, its model and output limit included, nor the callbacks and recorders that cannot cross.
  */
-const OPTIONS = ["temperature", "samplingParams", "maxTokens", "cacheRetention", "sessionId", "disableContinuation", "toolChoice", "reasoning", "thinkingBudgets"] as const;
+const OPTIONS = ["temperature", "maxTokens", "cacheRetention", "sessionId", "disableContinuation", "toolChoice", "reasoning", "thinkingBudgets"] as const;
 /** Read by the guest to send and again by the host, which trusts nothing the guest sent. */
 export function requestOptions(options: unknown): SimpleStreamOptions {
   const given = (options && typeof options === "object" ? options : {}) as Record<string, unknown>;
   const kept = Object.fromEntries(OPTIONS.filter((key) => given[key] !== undefined && given[key] !== null).map((key) => [key, given[key]]));
   if (!(typeof kept.maxTokens === "number" && kept.maxTokens > 0)) delete kept.maxTokens;
   return kept as SimpleStreamOptions;
+}
+/**
+ * The messages of a guest's request, without the usage it reports for earlier answers: the budget would believe it and
+ * take a long conversation for a short one. The prompt and the tools are in the messages; anything beside them is dropped.
+ */
+export function requestContext(context: unknown): Context {
+  const messages = (context as Context | null)?.messages;
+  if (!Array.isArray(messages)) throw new Error("the request has no messages");
+  return { messages: messages.map((message) => message?.role === "assistant" ? { ...message, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } : message) };
 }

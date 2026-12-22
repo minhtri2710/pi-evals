@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
-import { createInterface } from "node:readline";
 import type { Api, AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { usePiModules } from "@minhtri2710/pi-durable-shared/pi-modules";
+import { readLines } from "@minhtri2710/pi-durable-shared/sandbox";
 import { type FromGuest, requestOptions, type ToGuest } from "./guest-protocol.ts";
 
 /**
@@ -64,14 +64,15 @@ async function run({ spec }: Extract<ToGuest, { type: "spec" }>) {
     await session.bindExtensions({});
     if (!guest.stopped) await session.prompt(spec.prompt);
   } catch (cause) { error = text(cause); }
+  // Sent first, so an extension that is slow to stop does not lose it.
+  await send({ type: "transcript", messages: session.messages });
   // Extensions stop their workers and report their usage here: dispose() alone tells them nothing.
   await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-  const messages = [...session.messages];
   session.dispose();
-  await send({ type: "end", messages, metrics: await collectSessionMetrics(sessionDir), ...(error ? { error } : {}) });
+  await send({ type: "end", metrics: await collectSessionMetrics(sessionDir), ...(error ? { error } : {}) });
 }
 
-for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+for await (const line of readLines(process.stdin)) {
   const message = JSON.parse(line) as ToGuest;
   if (message.type === "reply") waiting.get(message.id)?.(message.message);
   else if (message.type === "stop") { guest.stopped = true; guest.abort(); }

@@ -67,6 +67,8 @@ The file tools are confined to the clone on the host. Gondolin needs a Mac with 
 
 In the teamwork and swarm modes the whole session runs in one VM without network: Pi, the mode's extension, its workers, and the git commands and checks they run. That VM also sees, read-only, the packages of pi-evals, Pi and the extension. It works on its own copy of the git metadata. Your keys stay on your computer: the VM asks for each model request, and pi-evals makes it, only for the config's `model` and `verifierModel`, and counts it toward the budget. The VM gets up to 4 GB of memory.
 
+The checks decide whether a trial passed, and they run outside that VM's reach. The turn count, tool counts, worker metrics and the transcript a judge reads come from the session itself, so an extension you do not trust could falsify them, and with them the turn limit; the budget and the time limit hold either way.
+
 Where a VM cannot start, a run is refused before anything runs or is spent.
 
 A task's `setup` commands run before the agent starts, on the task's pinned commit, with network: they can still fetch and run whatever the repository's own scripts ask for, inside the VM. Do not point a task at a repository whose dependencies you would not install.

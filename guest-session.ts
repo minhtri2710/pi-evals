@@ -2,18 +2,21 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import { getPackageDir, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { refusal } from "@minhtri2710/pi-durable-shared/budget";
 import { Sandbox, type Workspace } from "@minhtri2710/pi-durable-shared/sandbox";
 import type { Thinking } from "./definitions.ts";
-import { type FromGuest, requestOptions, type ToGuest } from "./guest-protocol.ts";
+import { type FromGuest, requestContext, requestOptions, type ToGuest } from "./guest-protocol.ts";
 import type { SessionMetrics } from "./metrics.ts";
 
 const MACHINE = { memory: "4G", cpus: 4, disk: "16G" };
 /** How long a stopped session may take to end before its VM is closed under it. */
 const STOP_GRACE_MS = 20_000;
 const SETUP_MS = 5 * 60_000;
+/** How much of the guest's requests may wait for an answer at once; one beyond it is refused. */
+const MAX_OPEN_BYTES = 256 * 1024 * 1024, MAX_OPEN_REQUESTS = 256;
+const short = (text: unknown) => String(text).slice(0, 2000);
 
 /**
  * The host directory the guest needs for the package `path` is in, and where `path` then is in the guest, under
@@ -63,6 +66,7 @@ export type GuestOutcome = { messages: readonly unknown[]; metrics?: SessionMetr
  */
 export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
   const packages = guestPackages(run.extensions), box = new Sandbox(run.workspace, { network: false, mounts: packages.mounts, machine: MACHINE });
+  let openBytes = 0, messages: unknown[] = [];
   const flights = new Map<number, AbortController>(), models = new Map(run.models.map((model) => [`${model.provider}/${model.id}`, model]));
   let grace: ReturnType<typeof setTimeout> | undefined, onStop = () => {};
   try {
@@ -71,30 +75,51 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
     if (ready.code !== 0) throw new Error(`the sandbox could not be prepared (exit ${ready.code}): ${ready.output.slice(-500)}`);
     const guest = await box.start(["node", packages.entry], { PATH: "/trial/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", PI_CODING_AGENT_DIR: "/trial/agent", PI_OFFLINE: "1" });
     // A write to a guest that has ended fails; `ended` says so.
-    const send = (message: ToGuest) => void guest.write(`${JSON.stringify(message)}\n`).catch(() => undefined);
-    onStop = () => { send({ type: "stop" }); grace = setTimeout(() => void box.close().catch(() => undefined), STOP_GRACE_MS); };
-    const answer = async (request: Extract<FromGuest, { type: "request" }>) => {
-      const model = models.get(`${request.provider}/${request.model}`), flight = new AbortController();
-      if (!model) return send({ type: "reply", id: request.id, message: refusal(run.models[0]!, `${request.provider}/${request.model} is not a model of this config`) });
-      flights.set(request.id, flight);
-      try { send({ type: "reply", id: request.id, message: await run.runtime.streamSimple(model, request.context, { ...requestOptions(request.options), signal: flight.signal }).result() }); }
-      catch (error) { send({ type: "reply", id: request.id, message: refusal(model, error instanceof Error ? error.message : String(error)) }); }
-      finally { flights.delete(request.id); }
+    const send = (message: ToGuest) => guest.write(`${JSON.stringify(message)}\n`).catch(() => undefined);
+    onStop = () => {
+      void send({ type: "stop" });
+      for (const flight of flights.values()) flight.abort();
+      grace = setTimeout(() => void box.close().catch(() => undefined), STOP_GRACE_MS);
     };
+    const answer = async ({ id, context, options }: Extract<FromGuest, { type: "request" }>, model: Model<Api>, bytes: number) => {
+      const flight = new AbortController();
+      flights.set(id, flight);
+      openBytes += bytes;
+      let message: AssistantMessage;
+      try {
+        message = await run.runtime.streamSimple(model, requestContext(context), { ...requestOptions(options), signal: flight.signal }).result();
+        // What an aborted request had written so far comes without its usage: the guest does not get it uncounted.
+        if (flight.signal.aborted) message = { ...refusal(model, "aborted"), stopReason: "aborted" };
+      } catch (error) { message = refusal(model, short(error instanceof Error ? error.message : error)); }
+      await send({ type: "reply", id, message });
+      flights.delete(id);
+      openBytes -= bytes;
+    };
+    /** Why a request is not made. */
+    const refused = (request: Extract<FromGuest, { type: "request" }>, bytes: number) =>
+      !models.has(`${request.provider}/${request.model}`) ? `${short(request.provider)}/${short(request.model)} is not a model of this config`
+        : flights.has(request.id) ? "the request's id is in use"
+        : flights.size >= MAX_OPEN_REQUESTS || openBytes + bytes > MAX_OPEN_BYTES ? "too many requests at once" : undefined;
     // The host's addresses and headers stay on the host: a header may hold a key.
-    send({ type: "spec", spec: { prompt: run.prompt, instructions: run.instructions, tools: run.tools, thinking: run.thinking, extensions: packages.extensions, models: run.models.map(({ headers: _headers, ...model }) => ({ ...model, baseUrl: "https://host.invalid" })) } });
+    void send({ type: "spec", spec: { prompt: run.prompt, instructions: run.instructions, tools: run.tools, thinking: run.thinking, extensions: packages.extensions, models: run.models.map(({ headers: _headers, ...model }) => ({ ...model, baseUrl: "https://host.invalid" })) } });
     if (run.stop.aborted) onStop(); else run.stop.addEventListener("abort", onStop, { once: true });
     for await (const line of guest.lines) {
       let message: FromGuest;
       try { message = JSON.parse(line); } catch { continue; }
-      if (message?.type === "request") void answer(message);
+      if (message?.type === "request") {
+        const reason = refused(message, line.length);
+        // Waiting for the refusal to be taken keeps a guest that only asks from filling the host's memory with them.
+        if (reason) await send({ type: "reply", id: message.id, message: refusal(run.models[0]!, reason) });
+        else void answer(message, models.get(`${message.provider}/${message.model}`)!, line.length);
+      }
       else if (message?.type === "abort") flights.get(message.id)?.abort();
-      else if (message?.type === "turn") run.onTurn(String(message.stopReason), message.error === undefined ? undefined : String(message.error));
+      else if (message?.type === "turn") run.onTurn(short(message.stopReason), message.error === undefined ? undefined : short(message.error));
       else if (message?.type === "tool") run.onTool(message.isError === true);
-      else if (message?.type === "end") return { messages: Array.isArray(message.messages) ? message.messages : [], metrics: metricsOf(message.metrics), ...(message.error ? { error: String(message.error) } : {}) };
+      else if (message?.type === "transcript") messages = Array.isArray(message.messages) ? message.messages : [];
+      else if (message?.type === "end") return { messages, metrics: metricsOf(message.metrics), ...(message.error ? { error: short(message.error) } : {}) };
     }
     const { code, stderr } = await guest.ended;
-    return { messages: [], error: `the sandboxed session ended early (exit ${code}): ${stderr.trim().slice(-1000)}` };
+    return { messages, error: `the sandboxed session ended early (exit ${code}): ${stderr.trim().slice(-1000)}` };
   } finally {
     clearTimeout(grace);
     run.stop.removeEventListener("abort", onStop);
