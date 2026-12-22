@@ -4,6 +4,8 @@ import { capRequest, refusal } from "@minhtri2710/pi-durable-shared/budget";
 
 type Stream = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => ReturnType<typeof createAssistantMessageEventStream>;
 export type TrialBudget = {
+  /** The context a request's cost is estimated from, where that is not the one sent. */
+  weigh?: (context: Context) => Context;
   /** Dollars left, without what requests in flight may still cost. */
   remaining: () => number;
   /** Why no request may be sent any more, once the trial has stopped. */
@@ -21,11 +23,11 @@ export type TrialBudget = {
 export function budgetedRuntime(runtime: ModelRuntime, budget: TrialBudget): ModelRuntime {
   let reserved = 0, inFlight = 0, waiting: (() => void)[] = [];
   const admit = async (model: Model<Api>, context: Context, options: SimpleStreamOptions | undefined) => {
-    const whole = capRequest(model, context, options, Number.MAX_SAFE_INTEGER);
+    const weighed = budget.weigh?.(context) ?? context, whole = capRequest(model, weighed, options, Number.MAX_SAFE_INTEGER);
     for (;;) {
       const stopped = budget.stopped();
       if (stopped) return { refused: stopped };
-      const capped = capRequest(model, context, options, budget.remaining() - reserved);
+      const capped = capRequest(model, weighed, options, budget.remaining() - reserved);
       const fits = "options" in capped && "options" in whole && capped.maxCostUsd >= whole.maxCostUsd;
       if (fits || !inFlight || options?.signal?.aborted) {
         // Set aside here, with no await since the check: a request admitted meanwhile would count on the same dollars.

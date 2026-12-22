@@ -27,12 +27,16 @@ export function requestOptions(options: unknown): SimpleStreamOptions {
   if (!(typeof kept.maxTokens === "number" && kept.maxTokens > 0)) delete kept.maxTokens;
   return kept as SimpleStreamOptions;
 }
-/**
- * The messages of a guest's request, without the usage it reports for earlier answers: the budget would believe it and
- * take a long conversation for a short one. The prompt and the tools are in the messages; anything beside them is dropped.
- */
+/** The messages of a guest's request; the prompt and the tools are in them, and anything beside them is dropped. */
 export function requestContext(context: unknown): Context {
   const messages = (context as Context | null)?.messages;
   if (!Array.isArray(messages)) throw new Error("the request has no messages");
-  return { messages: messages.map((message) => message?.role === "assistant" ? { ...message, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } : message) };
+  return { messages };
+}
+/**
+ * `context` as the budget should weigh one a guest sent: without the usage it reports for earlier answers, which could
+ * make a long conversation look short. The provider gets the context as it is, with the counts it sizes an answer by.
+ */
+export function withoutUsage(context: Context): Context {
+  return { ...context, messages: context.messages.map((message) => message?.role === "assistant" ? { ...message, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } } : message) };
 }

@@ -13,6 +13,7 @@ import { cloneWorkspace, Sandbox, sandboxProblem, workspaceGit } from "@minhtri2
 import { confinedTool, type PiToolBuilders } from "@minhtri2710/pi-durable-shared/workspace-tools";
 import type { BenchMode, Config, Scorer, Suite, Task } from "./definitions.ts";
 import { digest, judge, type Complete } from "./judge.ts";
+import { withoutUsage } from "./guest-protocol.ts";
 import { guestPackages, runGuestSession } from "./guest-session.ts";
 import { computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
 import { transaction, withStore } from "./store.ts";
@@ -243,6 +244,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
       let halt = (reason: TrialStatus) => { stop ??= reason; };
       // The one place a trial's spending is counted: the session's requests and its workers'.
       const modelRuntime = budgetedRuntime(deps.runtime, {
+        ...(nonSolo ? { weigh: withoutUsage } : {}),
         remaining: () => Math.min(suite.limits.maxCostUsd - spent(), config.maxCostUsd !== undefined ? config.maxCostUsd - usage.cost.total : Infinity),
         stopped: () => stop && `the trial stopped (${stop})`,
         refused: (reason) => {
