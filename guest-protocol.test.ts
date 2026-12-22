@@ -1,12 +1,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestContext, requestOptions, withoutUsage } from "./guest-protocol.ts";
+import { capRequest } from "@minhtri2710/pi-durable-shared/budget";
+import { requestContext, requestOptions, weighed } from "./guest-protocol.ts";
 
-test("a guest's request keeps no address, credential, or body override of its own, and the budget does not believe its usage", () => {
+const model = { id: "m", provider: "p", api: "openai-completions", maxTokens: 64_000, contextWindow: 200_000, cost: { input: 1, output: 10, cacheRead: 0, cacheWrite: 0 } } as any;
+const usage = (over: object) => ({ input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, ...over });
+const ask = (over: object, text: unknown = "x".repeat(35_000)) => ({ messages: [{ role: "user", content: [{ type: "text", text }], timestamp: 1 }, { role: "assistant", content: [], usage: usage(over), timestamp: 2 }] });
+
+test("a guest's request keeps no address, credential or body override of its own, and no value that breaks its output limit", () => {
   assert.deepEqual(requestOptions({ maxTokens: -1, temperature: 0, reasoning: "low", samplingParams: { model: "other" }, apiKey: "k", headers: {}, baseUrl: "http://x" }), { temperature: 0, reasoning: "low" });
-  const context = requestContext({ systemPrompt: "beside", tools: [], messages: [{ role: "user", content: "hi", timestamp: 1 }, { role: "assistant", content: [], usage: { input: 1, totalTokens: 1 } }] });
-  assert.deepEqual(Object.keys(context), ["messages"]);
-  const total = (of: typeof context) => (of.messages[1] as { usage: { totalTokens: number } }).usage.totalTokens;
-  assert.deepEqual([total(withoutUsage(context)), total(context)], [0, 1], "only the budget's view loses the usage");
+  for (const options of [{ reasoning: "endless" }, { reasoning: "high", thinkingBudgets: { high: -1e9 } }, { maxTokens: "9 " }, { maxTokens: 1e9 }]) {
+    const capped = capRequest(model, weighed(requestContext(ask({}))), requestOptions(options), 0.2) as any;
+    assert.ok(capped.options.maxTokens > 0 && capped.options.maxTokens * 10 / 1e6 <= 0.2, JSON.stringify([options, capped]));
+  }
+});
+
+test("a guest's messages reach the provider as they are unless their size is no number, and the budget weighs all their text", () => {
+  const context = requestContext({ systemPrompt: "beside", tools: [], ...ask({}) });
+  assert.deepEqual(context, ask({}));
+  for (const over of [{ totalTokens: "5 " }, { totalTokens: ["5 "] }, { totalTokens: 0, input: "5 " }, { output: -1 }, { cacheRead: null }]) assert.equal((requestContext(ask(over)).messages[1] as any).usage.totalTokens, 0, JSON.stringify(over));
+  assert.equal((requestContext({ messages: [{ role: "assistant", content: [], timestamp: 1 }] }).messages[0] as any).usage.totalTokens, 0);
   for (const bad of [null, "x", {}, { messages: "x" }]) assert.throws(() => requestContext(bad), /no messages/);
+  for (const bad of [ask({}, {}), ask({}, null), { messages: [null] }]) assert.throws(() => requestContext(bad));
+  const signed = { messages: [{ role: "assistant", content: [{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(350_000) }], usage: usage({}), timestamp: 1 }] };
+  const cost = (of: any) => (capRequest(model, weighed(requestContext(of)), { maxTokens: 256 }, 100) as any).maxCostUsd;
+  assert.ok(cost(ask({})) > 0.0125, "a small reported usage does not make a long text cheap");
+  assert.ok(cost(signed) > 0.125, "text in an uncounted field is counted");
+  const image = (size: number) => ({ messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "a".repeat(size) }], timestamp: 1 }] });
+  assert.equal(cost(image(10)), cost(image(1e6)));
 });
