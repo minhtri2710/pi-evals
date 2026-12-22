@@ -38,6 +38,8 @@ export function requestOptions(options: unknown): SimpleStreamOptions {
 }
 
 const NO_USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+/** What an image may be: a provider can take another type, such as a PDF or plain text, for a document and bill all of it. */
+const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const COUNTS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as const;
 /**
  * The messages of a guest's request; the prompt and the tools are in them, and anything beside them is dropped. pi-ai
@@ -47,6 +49,7 @@ const COUNTS = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"] as 
 export function requestContext(context: unknown): Context {
   const given = (context as Context | null)?.messages;
   if (!Array.isArray(given)) throw new Error("the request has no messages");
+  for (const { content } of given as Message[]) if (Array.isArray(content)) for (const block of content) if (block?.type === "image" && !IMAGES.includes(block.mimeType)) throw new Error("the request holds an image of an unknown type");
   const messages = (given as Message[]).map((message) => message.role === "assistant" && !COUNTS.every((key) => Number.isFinite(message.usage?.[key]) && message.usage[key] >= 0) ? { ...message, usage: NO_USAGE } : message);
   if (!Number.isFinite(estimateContextTokens(messages.map((message) => message.role === "assistant" ? { ...message, usage: NO_USAGE } : message)).tokens)) throw new Error("the request's messages are malformed");
   return { messages };
