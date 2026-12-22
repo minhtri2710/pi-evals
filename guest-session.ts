@@ -7,7 +7,7 @@ import { getPackageDir, type ModelRuntime } from "@earendil-works/pi-coding-agen
 import { refusal } from "@minhtri2710/pi-durable-shared/budget";
 import { Sandbox, type Workspace } from "@minhtri2710/pi-durable-shared/sandbox";
 import type { Thinking } from "./definitions.ts";
-import { type FromGuest, requestContext, requestOptions, type ToGuest } from "./guest-protocol.ts";
+import { type FromGuest, heldBytes, requestContext, requestOptions, type ToGuest } from "./guest-protocol.ts";
 import type { SessionMetrics } from "./metrics.ts";
 
 const MACHINE = { memory: "4G", cpus: 4, disk: "16G" };
@@ -18,7 +18,9 @@ const SETUP_MS = 5 * 60_000;
  * How much of the guest's requests may wait for an answer at once; one beyond it is refused. A swarm has at most 16
  * workers. The count also bounds what a guest could overspend with requests that cost more than the budget weighed.
  */
-const MAX_OPEN_BYTES = 256 * 1024 * 1024, MAX_OPEN_REQUESTS = 32;
+const MAX_OPEN_BYTES = 1024 * 1024 * 1024, MAX_OPEN_REQUESTS = 32;
+/** The most memory one line of the guest may take (see heldBytes); a longer one ends the session before it is parsed. */
+const MAX_LINE_BYTES = 256 * 1024 * 1024;
 const short = (text: unknown) => String(text).slice(0, 2000);
 
 /**
@@ -107,13 +109,15 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
     void send({ type: "spec", spec: { prompt: run.prompt, instructions: run.instructions, tools: run.tools, thinking: run.thinking, extensions: packages.extensions, models: run.models.map(({ headers: _headers, ...model }) => ({ ...model, baseUrl: "https://host.invalid" })) } });
     if (run.stop.aborted) onStop(); else run.stop.addEventListener("abort", onStop, { once: true });
     for await (const line of guest.lines) {
+      const bytes = heldBytes(line);
+      if (bytes > MAX_LINE_BYTES) throw new Error("the sandboxed session sent a message that is too large");
       let message: FromGuest;
       try { message = JSON.parse(line); } catch { continue; }
       if (message?.type === "request") {
-        const reason = refused(message, line.length);
+        const reason = refused(message, bytes);
         // Waiting for the refusal to be taken keeps a guest that only asks from filling the host's memory with them.
         if (reason) await send({ type: "reply", id: message.id, message: refusal(run.models[0]!, reason) });
-        else void answer(message, models.get(`${message.provider}/${message.model}`)!, line.length);
+        else void answer(message, models.get(`${message.provider}/${message.model}`)!, bytes);
       }
       else if (message?.type === "abort") flights.get(message.id)?.abort();
       else if (message?.type === "turn") run.onTurn(short(message.stopReason), message.error === undefined ? undefined : short(message.error));

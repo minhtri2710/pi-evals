@@ -49,6 +49,12 @@ function checkTexts(value: unknown, kind: string) {
   const fields = value as Record<string, unknown> | null;
   if (!fields || typeof fields !== "object" || TEXTS.some((key) => fields[key] !== undefined && typeof fields[key] !== "string") || REQUIRED[kind]?.some((key) => fields[key] === undefined)) throw new Error(`the request holds a malformed ${kind}`);
 }
+/** About the most memory a line takes with what JSON.parse makes of it: many small values take far more than their text. Counted before parsing. */
+export function heldBytes(line: string): number {
+  let values = 0;
+  for (let at = 0; at < line.length; at++) { const code = line.charCodeAt(at); if (code === 44 || code === 58 || code === 91 || code === 123) values++; }
+  return line.length * 8 + values * 64;
+}
 /** How much text the repeated tool names of one request may add. */
 const MAX_REPEATED = 1_000_000;
 /** The characters pi-ai adds where a model takes tool changes in place: each later addition names every tool still removed again. */
@@ -86,7 +92,9 @@ export function requestContext(context: unknown, model: Pick<Model<Api>, "api">)
       if (!Array.isArray(content) || !content.every((block) => BLOCKS[role].includes(block?.type) && (block.type !== "image" || IMAGES.includes(block.mimeType)))) throw new Error(`the request holds ${role} content of an unknown type`);
       for (const block of content) checkTexts(block, block.type);
     }
+    if (role === "toolResult" && typeof message.isError !== "boolean") throw new Error("the request holds a malformed toolResult");
     if (role !== "system") continue;
+    if (message.sections !== undefined && (!message.sections || typeof message.sections !== "object" || Array.isArray(message.sections))) throw new Error("the request holds a malformed section");
     for (const list of [message.toolsAdded, message.toolsRemoved]) {
       if (list !== undefined && !Array.isArray(list)) throw new Error("the request holds a malformed tool list");
       for (const tool of list ?? []) checkTexts(tool, "tool");
@@ -112,5 +120,7 @@ export function weighed(context: Context): Context {
   // Only where a provider sends an image: an object that calls itself one elsewhere, as in a tool call's arguments, is sent as text.
   const content = (message: Message) => (message.role === "user" || message.role === "toolResult") && Array.isArray(message.content) ? message.content.map((block) => block?.type === "image" ? image : block) : message.content;
   const text = JSON.stringify(context.messages.map((message) => ({ ...message, content: content(message), usage: undefined, details: undefined })));
-  return { messages: [{ role: "user", content: text + "n".repeat(repeatedNames(context.messages)), timestamp: 0 }] };
+  // An adapter may write a heading of about 40 characters over each section.
+  const headings = context.messages.reduce((sum, message) => sum + (message.role === "system" ? Object.keys(message.sections ?? {}).length * 40 : 0), 0);
+  return { messages: [{ role: "user", content: text + "n".repeat(repeatedNames(context.messages) + headings), timestamp: 0 }] };
 }

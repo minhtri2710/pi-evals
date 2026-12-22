@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { capRequest } from "@minhtri2710/pi-durable-shared/budget";
-import { requestContext, requestOptions, weighed } from "./guest-protocol.ts";
+import { heldBytes, requestContext, requestOptions, weighed } from "./guest-protocol.ts";
 
 const model = { id: "m", provider: "p", api: "openai-completions", maxTokens: 64_000, contextWindow: 200_000, cost: { input: 1, output: 10, cacheRead: 0, cacheWrite: 0 } } as any;
 const accept = (context: unknown, api = model.api) => requestContext(context, { api });
@@ -29,8 +29,8 @@ test("a guest's messages reach the provider as they are unless their size is no 
   assert.ok(cost(signed) > 0.125, "text in an uncounted field is counted");
   const image = (size: number) => ({ messages: [{ role: "user", content: [{ type: "image", mimeType: "image/png", data: "a".repeat(size) }], timestamp: 1 }] });
   assert.equal(cost(image(10)), cost(image(1e6)));
-  for (const mimeType of ["text/plain", "application/pdf", "image/png; x", ["image/png"], undefined]) for (const role of ["user", "toolResult"]) assert.throws(() => accept({ messages: [{ role, toolCallId: "1", content: [{ type: "image", mimeType, data: "eA==" }], timestamp: 1 }] }), /unknown type/);
-  for (const [role, type] of [["user", "file"], ["user", "toolCall"], ["toolResult", "document"], ["assistant", "image"], ["system", "image"], ["developer", "text"], ["constructor", "text"]]) assert.throws(() => accept({ messages: [{ role, toolCallId: "1", content: [{ type, mimeType: "image/png", data: "eA==", text: "x" }], usage: usage({}), timestamp: 1 }] }), /unknown (type|role)/, `${role} ${type}`);
+  for (const mimeType of ["text/plain", "application/pdf", "image/png; x", ["image/png"], undefined]) for (const role of ["user", "toolResult"]) assert.throws(() => accept({ messages: [{ role, toolCallId: "1", isError: false, content: [{ type: "image", mimeType, data: "eA==" }], timestamp: 1 }] }), /unknown type/);
+  for (const [role, type] of [["user", "file"], ["user", "toolCall"], ["toolResult", "document"], ["assistant", "image"], ["system", "image"], ["developer", "text"], ["constructor", "text"]]) assert.throws(() => accept({ messages: [{ role, toolCallId: "1", isError: false, content: [{ type, mimeType: "image/png", data: "eA==", text: "x" }], usage: usage({}), timestamp: 1 }] }), /unknown (type|role)/, `${role} ${type}`);
   assert.throws(() => accept({ messages: [{ role: "user", content: { type: "file" }, timestamp: 1 }] }), /unknown type/);
   const posing = { type: "image", data: "x".repeat(350_000) };
   for (const message of [
@@ -48,9 +48,14 @@ test("a thinking signature carries nothing but reasoning into a Responses reques
   assert.ok((weighed(accept(tools(200, 200))).messages[0] as any).content.length > 200 * 200 * 10);
   assert.throws(() => accept(tools(12_000, 6_000)), /too often/);
   const system = (over: object) => ({ messages: [{ role: "system", content: "", timestamp: 1, ...over }] });
-  for (const over of [{ toolsRemoved: [{ name: ["n"] }] }, { toolsAdded: [{ name: {} }] }, { toolsAdded: [{}] }, { toolsRemoved: { length: 1 } }, { sections: { a: ["x"] } }]) assert.throws(() => accept(system(over)), /malformed/, JSON.stringify(over));
+  for (const over of [{ toolsRemoved: [{ name: ["n"] }] }, { toolsAdded: [{ name: {} }] }, { toolsAdded: [{}] }, { toolsRemoved: { length: 1 } }, { sections: { a: ["x"] } }, { sections: "text" }, { sections: ["x"] }]) assert.throws(() => accept(system(over)), /malformed/, JSON.stringify(over));
   for (const block of [{ type: "toolCall", id: ["1"], name: "t", arguments: {} }, { type: "thinking", thinking: "", thinkingSignature: { type: "reasoning" } }, { type: "text", text: ["x"] }]) assert.throws(() => accept({ messages: [{ role: "assistant", content: [block], usage: usage({}), timestamp: 1 }] }), /malformed/, JSON.stringify(block));
   const names = Array.from({ length: 40_000 }, (_, i) => ({ name: `n${i}`, description: "", parameters: {} })), started = Date.now();
   accept(system({ toolsAdded: names, toolsRemoved: names.map(({ name }) => ({ name })) }));
   assert.ok(Date.now() - started < 2000, "a long tool list is read in one pass");
+});
+
+test("a line of many small values is reckoned at what they take in memory, not at its length", () => {
+  assert.ok(heldBytes(`[${"{},".repeat(1e6)}{}]`) > 100e6);
+  assert.ok(heldBytes(JSON.stringify({ text: "const a = b;\\n".repeat(300_000) })) < 64e6, "a long honest text stays far below the limit");
 });
