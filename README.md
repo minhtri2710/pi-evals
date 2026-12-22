@@ -53,7 +53,7 @@ A period is written like `24h`, `7d`, `4w` or `all`; without one you get 30 days
 - **Reading is free.** Scores and benchmarks spend model tokens, and Pi asks you first.
 - **Costs are estimates.**
 - **Scoring sends the session's conversation to the judge model.**
-- **Benchmarks run commands in a small virtual machine**, documented for Macs with Apple chips. Where it cannot start, the benchmark is refused. Its first start downloads and builds an image.
+- **Benchmarks run commands in a small virtual machine**, which needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. Where it cannot start, the benchmark is refused. Its first start downloads and builds an image.
 - **A benchmark stops at the budget you set**, though one request can go slightly over.
 
-How to write a checklist or a benchmark, and how the budget and isolation work, is in the [reference](docs/reference.md).
+How to write a checklist or a benchmark, and how the budget and isolation work, are in the [reference](docs/reference.md).

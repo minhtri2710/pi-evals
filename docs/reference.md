@@ -63,7 +63,7 @@ The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidd
 
 A trial's commands run in Gondolin microVMs (small virtual machines): setup, the agent's bash and the checks each in a VM of its own that sees only the trial's clone (writable, its git metadata read-only) and a per-trial scratch directory, none of your home, environment or the host's loopback. Setup gets public HTTP(S) to fetch dependencies, the agent never gets network, and checks get public HTTP(S) only when the task sets `network: true`.
 
-The file tools are confined to the clone on the host. Gondolin needs macOS on Apple silicon (krun) and builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
+The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. It builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
 
 Where a VM cannot start, a run is refused before anything runs or is spent.
 
