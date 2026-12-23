@@ -105,8 +105,8 @@ export function offeredNamespaces(section: unknown): string[] {
   const names: string[] = [];
   for (const line of section.slice(section.indexOf("\n", start) + 1).split("\n")) {
     const found = /^- ([A-Za-z0-9_.-]{1,64})(?=:| \(|$)/.exec(line);
-    if (!found) break;
-    names.push(found[1]!);
+    if (line === "</codemode>") break;
+    if (found) names.push(found[1]!);
   }
   return names;
 }
