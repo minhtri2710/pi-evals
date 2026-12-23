@@ -5,7 +5,22 @@ import { tmpdir, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
-import { createAgentSession, createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, createExtensionRuntime, DefaultPackageManager, getAgentDir, type ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import {
+  createAgentSession,
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createFindToolDefinition,
+  createGrepToolDefinition,
+  createLsToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
+  createExtensionRuntime,
+  DefaultPackageManager,
+  getAgentDir,
+  type ModelRuntime,
+  SessionManager,
+  SettingsManager
+} from "@earendil-works/pi-coding-agent";
 import { capRequest } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, emptyLoader, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
@@ -93,10 +108,12 @@ function modeInstructions(config: Config): string {
   const mode = modeOf(config);
   if (mode === "teamwork") return "Benchmark mode: teamwork. Delegate and verify work with teamwork tools before giving your final answer.";
   if (mode === "swarm") return "Benchmark mode: swarm. Coordinate workers on the shared swarm board and confirm results before finishing.";
-  if (mode === "swarm_evidence") return "Benchmark mode: swarm_evidence. Require workers to post structured kind: \"evidence\" or kind: \"result\" messages with sources citing file:line, commit SHAs, or command check output before finishing.";
+  if (mode === "swarm_evidence")
+    return "Benchmark mode: swarm_evidence. Require workers to post structured kind: \"evidence\" or kind: \"result\" messages with sources citing file:line, commit SHAs, or command check output before finishing.";
   if (mode === "swarm_verified") {
     const verifier = config.verifierModel ? ` on model ${config.verifierModel}` : "";
-    return `Benchmark mode: swarm_verified. Require kind: "evidence"/"result" board posts with sources (file:line, commit SHA, or check output), spawn a blind: true verifier worker${verifier}, integrate accepted worker branches (integrate), and run detached SHA verification (verify) before finishing.`;
+    return `Benchmark mode: swarm_verified. Require kind: "evidence"/"result" board posts with sources (file:line, commit\
+ SHA, or check output), spawn a blind: true verifier worker${verifier}, integrate accepted worker branches (integrate), and run detached SHA verification (verify) before finishing.`;
   }
   return "";
 }
@@ -191,7 +208,10 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
  * Runs every task x config x repetition of a suite, one trial at a time, then scores each trial with the suite's
  * scorers. A trial works in a fresh clone of the task's repository at the pinned commit (no remote, removed afterwards)
  * with an SDK session that loads no extensions, skills, context files or prompt templates, so only the model and
- * thinking level differ between configs. Setup, the agent's bash and the checks each run in a Gondolin microVM of their own over the clone (see sandbox.ts), and a teamwork or swarm config's whole session, workers included, in one (guest-session.ts): setup with public HTTP(S) to fetch dependencies, bash without network, the checks with it only when the task sets `network`. The run stops when its spend reaches the budget, at the first response that
+ * thinking level differ between configs. Setup, the agent's bash and the checks each run in a Gondolin microVM of
+ * their own over the clone (see sandbox.ts), and a teamwork or swarm config's whole session, workers included, in one
+ * (guest-session.ts): setup with public HTTP(S) to fetch dependencies, bash without network, the checks with it only
+ * when the task sets `network`. The run stops when its spend reaches the budget, at the first response that
  * reaches it, a worker's included; a trial also stops at its turn and time limits. Cancelling aborts the trial in flight and its commands.
  */
 export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Scorer[], external?: AbortSignal): Promise<RunOutcome> {
@@ -210,7 +230,10 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   deps = { ...deps, onProgress: (line) => { try { onProgress?.(line); } catch {} } };
   const progress = (line: string) => deps.onProgress?.(`${id} ${line}`);
   try {
-    withStore(deps.dataDir, (db) => db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES (?, ?, 'running', ?, ?, ?)").run(id, suite.name, Date.now(), process.pid, JSON.stringify({ suite, scorers: scorers.map((scorer) => scorer.name) })));
+    withStore(deps.dataDir, (db) =>
+      db
+        .prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES (?, ?, 'running', ?, ?, ?)")
+        .run(id, suite.name, Date.now(), process.pid, JSON.stringify({ suite, scorers: scorers.map((scorer) => scorer.name) })));
     await preflight(deps.runtime, suite, scorers, signal, { agentDir: deps.agentDir });
     const plan = suite.tasks.flatMap((task) => suite.configs.flatMap((config) => Array.from({ length: suite.repetitions }, (_, rep) => ({ task, config, rep: rep + 1 }))));
     for (const [index, item] of plan.entries()) {
@@ -235,7 +258,18 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   return { id, status, spentUsd: spent, trials, ...(runError ? { error: runError } : {}) };
 }
 
-async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: Scorer[], task: Task, config: Config, rep: number, signal: AbortSignal, spent: () => number, spend: (cost: number) => void): Promise<{ trial: Trial; configBudgetHit: boolean }> {
+async function runTrial(
+  deps: BenchDeps,
+  runId: string,
+  suite: Suite,
+  scorers: Scorer[],
+  task: Task,
+  config: Config,
+  rep: number,
+  signal: AbortSignal,
+  spent: () => number,
+  spend: (cost: number) => void
+): Promise<{ trial: Trial; configBudgetHit: boolean }> {
   const id = `${runId}-${crypto.randomUUID().slice(0, 8)}`;
   const started = Date.now();
   const model = runtimeModel(deps.runtime, config.model)!;
@@ -309,7 +343,19 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
           halt = (reason) => { stop ??= reason; stopping.abort(); };
           arm();
           const models = [...new Map([config.model, ...(config.verifierModel ? [config.verifierModel] : [])].map((spec) => [spec, runtimeModel(deps.runtime, spec)!])).values()];
-          const outcome = await runGuestSession({ workspace: ws, runtime: modelRuntime, models, extensions: await resolveExtensions(config, { agentDir: deps.agentDir }), prompt: task.prompt, instructions: modeInstructions(config), tools: task.tools, thinking: config.thinking, onTurn, onTool, stop: stopping.signal });
+          const outcome = await runGuestSession({
+            workspace: ws,
+            runtime: modelRuntime,
+            models,
+            extensions: await resolveExtensions(config, { agentDir: deps.agentDir }),
+            prompt: task.prompt,
+            instructions: modeInstructions(config),
+            tools: task.tools,
+            thinking: config.thinking,
+            onTurn,
+            onTool,
+            stop: stopping.signal
+          });
           messages = outcome.messages;
           sessionMetrics = outcome.metrics;
           if (outcome.error && !stop) error = outcome.error;
@@ -317,7 +363,18 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
           const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: "off" } as Parameters<typeof SettingsManager.inMemory>[0]);
           const agentBox = new Sandbox(ws, { network: false });
           try {
-            const { session } = await createAgentSession({ cwd: clone, agentDir, model, thinkingLevel: config.thinking, modelRuntime, resourceLoader: emptyLoader(createExtensionRuntime), tools: task.tools, customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)), sessionManager: SessionManager.inMemory(clone), settingsManager });
+            const { session } = await createAgentSession({
+              cwd: clone,
+              agentDir,
+              model,
+              thinkingLevel: config.thinking,
+              modelRuntime,
+              resourceLoader: emptyLoader(createExtensionRuntime),
+              tools: task.tools,
+              customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)),
+              sessionManager: SessionManager.inMemory(clone),
+              settingsManager
+            });
             try {
               const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !task.tools.includes(name));
               if (extra.length) throw new Error(`the session offers tools the task does not allow: ${extra.join(", ")}`);
@@ -365,8 +422,11 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
   const durationMs = Date.now() - started;
   const trialMetrics = computeTrialMetrics({ status: status!, durationMs, lastStop, error, session: sessionMetrics });
   const trial: Trial = { id, task: task.name, config: config.name, rep, status: status!, costUsd: usage.cost.total, durationMs, checks, mode, metrics: trialMetrics, ...(error ? { error } : {}) };
-  withStore(deps.dataDir, (db) => db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, stop, duration_ms, turns, input, output, cache_read, cache_write, cost, tool_calls, tool_errors, checks, diff_stat, error, mode, metrics) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null, trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null, mode, JSON.stringify(trialMetrics)));
+  withStore(deps.dataDir, (db) => db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, stop, duration_ms, turns, input," +
+    " output, cache_read, cache_write, cost, tool_calls, tool_errors, checks, diff_stat, error, mode, metrics) VALUES" +
+    " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null,
+      trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null, mode, JSON.stringify(trialMetrics)));
   if (messages.length && !signal.aborted && trial.status !== "budget") await scoreTrial(deps, suite, scorers, trial, messages, signal, spent, spend);
   return { trial, configBudgetHit };
 }

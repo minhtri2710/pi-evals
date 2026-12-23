@@ -19,7 +19,18 @@ const count = (value: string | undefined, fallback: number, flag: string) => {
 const controller = new AbortController();
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => controller.abort());
 try {
-  const { values } = parseArgs({ options: { period: { type: "string" }, tools: { type: "string" }, group: { type: "string" }, below: { type: "string" }, limit: { type: "string" }, format: { type: "string" } }, strict: true, allowPositionals: false });
+  const { values } = parseArgs({
+    options: {
+      period: { type: "string" },
+      tools: { type: "string" },
+      group: { type: "string" },
+      below: { type: "string" },
+      limit: { type: "string" },
+      format: { type: "string" }
+    },
+    strict: true,
+    allowPositionals: false
+  });
   const group = (values.group ?? "tool") as Group;
   if (!GROUPS.includes(group)) throw new Error(`--group must be one of ${GROUPS.join(", ")}`);
   const format = values.format ?? "json";

@@ -45,15 +45,41 @@ async function run({ spec }: Extract<ToGuest, { type: "spec" }>) {
   await mkdir(sessionDir, { recursive: true });
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   for (const id of new Set(spec.models.map((model) => model.provider))) {
-    modelRuntime.registerNativeProvider(createProvider({ id, auth: { apiKey: { name: "The host", resolve: async () => ({ auth: {} }) } }, models: spec.models.filter((model) => model.provider === id), api: { stream: streamSimple, streamSimple } }));
+    modelRuntime.registerNativeProvider(
+      createProvider({
+        id,
+        auth: { apiKey: { name: "The host", resolve: async () => ({ auth: {} }) } },
+        models: spec.models.filter((model) => model.provider === id),
+        api: { stream: streamSimple, streamSimple }
+      }));
   }
-  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalExtensionPaths: spec.extensions, appendSystemPrompt: [spec.instructions] });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    additionalExtensionPaths: spec.extensions,
+    appendSystemPrompt: [spec.instructions]
+  });
   await resourceLoader.reload();
   const { extensions, errors } = resourceLoader.getExtensions();
   if (errors.length) throw new Error(`an extension does not load in the sandbox: ${errors.map((item) => `${item.path}: ${item.error}`).join("; ")}`);
   const offered = new Set([...spec.tools, ...extensions.flatMap((extension) => [...extension.tools.keys()])]);
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: true, maxRetries: 2 }, cacheWarming: "off" } as Parameters<typeof SettingsManager.inMemory>[0]);
-  const { session } = await createAgentSession({ cwd, agentDir, model: modelRuntime.getModel(spec.models[0]!.provider, spec.models[0]!.id)!, thinkingLevel: spec.thinking, modelRuntime, resourceLoader, tools: [...offered], sessionManager: SessionManager.create(cwd, sessionDir), settingsManager });
+  const { session } = await createAgentSession({
+    cwd,
+    agentDir,
+    model: modelRuntime.getModel(spec.models[0]!.provider, spec.models[0]!.id)!,
+    thinkingLevel: spec.thinking,
+    modelRuntime,
+    resourceLoader,
+    tools: [...offered],
+    sessionManager: SessionManager.create(cwd, sessionDir),
+    settingsManager
+  });
   let error: string | undefined;
   try {
     const extra = session.getAllTools().map((tool) => tool.name).filter((name) => !offered.has(name));

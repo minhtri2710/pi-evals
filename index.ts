@@ -17,7 +17,16 @@ import { digest, judge } from "./judge.ts";
 import { withStore, withStoreAsync } from "./store.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools. */
-const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "eval", description: "Global Pi analytics across all sessions (usage, cost, tool errors), LLM-judged scoring of a session, benchmark suites that compare model configs on pinned tasks, and run comparison.", instructions: "eval_read is free and read-only. eval_score and eval_benchmark spend model tokens and ask the user first; definitions live in the agent dir's evals/ (scorers/<name>.md, suites/<suite>/suite.yaml and tasks/<task>.yaml)." } };
+const TOOL_EXPOSURE = {
+  exposure: "deferred" as const,
+  namespace: {
+    name: "eval",
+    description:
+      "Global Pi analytics across all sessions (usage, cost, tool errors), LLM-judged scoring of a session, benchmark suites that compare model configs on pinned tasks, and run comparison.",
+    instructions:
+      "eval_read is free and read-only. eval_score and eval_benchmark spend model tokens and ask the user first; definitions live in the agent dir's evals/ (scorers/<name>.md, suites/<suite>/suite.yaml and tasks/<task>.yaml)."
+  }
+};
 const PERIOD = /^(\d{1,4})([hdw])$/;
 const UNIT = { h: 3_600_000, d: 86_400_000, w: 604_800_000 } as const;
 const MAX_LIMIT = 200;
@@ -35,7 +44,23 @@ export const sessionsRoot = (settings: { sessionDir?: unknown }) => {
 /** Rows of store.ts's runs, trials and scores tables, as the views read them. */
 type RunRow = { id: string; suite: string; status: string; created: number; error: string | null };
 type RunSummaryRow = RunRow & { trials: number; cost: number };
-type TrialRow = { id: string; task: string; config: string; provider: string; model: string; rep: number; status: string; turns: number; tool_calls: number; tool_errors: number; cost: number; duration_ms: number; diff_stat: string | null; checks: string; error: string | null };
+type TrialRow = {
+  id: string;
+  task: string;
+  config: string;
+  provider: string;
+  model: string;
+  rep: number;
+  status: string;
+  turns: number;
+  tool_calls: number;
+  tool_errors: number;
+  cost: number;
+  duration_ms: number;
+  diff_stat: string | null;
+  checks: string;
+  error: string | null
+};
 type ScoreRow = { created: number; target: string; scorer: string; judge: string; score: number; rationale: string; findings: string };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const text = (value: string) => {
@@ -92,7 +117,13 @@ async function approve(ctx: ExtensionContext, title: string, body: string, signa
 const VIEWS = ["summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "scores"] as const;
 const GROUPS: readonly Group[] = ["tool", "model", "extension", "worker"];
 const ReadSchema = Type.Object({
-  view: Type.Unsafe<(typeof VIEWS)[number]>(StringEnum(VIEWS, { description: "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95 latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs: benchmark runs; run: one run's trials; scores: stored scores" })),
+  view: Type.Unsafe<(typeof VIEWS)[number]>(
+    StringEnum(VIEWS, {
+      description:
+        "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95" +
+          " latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs:" +
+          " benchmark runs; run: one run's trials; scores: stored scores"
+    })),
   group: Type.Optional(Type.Unsafe<Group>(StringEnum(GROUPS, { description: "tools: further split by provider/model, extension or worker host" }))),
   period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
   project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),
@@ -132,7 +163,10 @@ export default function (pi: ExtensionAPI) {
         const names = await listSuites(evalsDir());
         if (!names.length) return `No suites in ${join(evalsDir(), "suites")}.`;
         const lines = await Promise.all(names.map(async (name) => {
-          try { const { suite } = await loadSuite(evalsDir(), name); return `${name}: ${suite.tasks.length} tasks × ${suite.configs.length} configs × ${suite.repetitions} reps · budget $${suite.limits.maxCostUsd}${suite.description ? ` · ${suite.description}` : ""}`; }
+          try {
+            const { suite } = await loadSuite(evalsDir(), name);
+            return `${name}: ${suite.tasks.length} tasks × ${suite.configs.length} configs × ${suite.repetitions} reps · budget $${suite.limits.maxCostUsd}${suite.description ? ` · ${suite.description}` : ""}`;
+          }
           catch (error) { return `${name}: INVALID · ${message(error)}`; }
         }));
         return lines.join("\n");
@@ -143,8 +177,22 @@ export default function (pi: ExtensionAPI) {
       }
       case "runs": {
         reapRuns(evalsDir());
-        const rows = withStore(evalsDir(), (db) => db.prepare("SELECT r.id AS id, r.suite AS suite, r.status AS status, r.created AS created, r.error AS error, COUNT(t.id) AS trials, COALESCE(SUM(t.cost),0) AS cost FROM runs r LEFT JOIN trials t ON t.run = r.id GROUP BY r.id ORDER BY r.created DESC LIMIT ?").all(limit) as RunSummaryRow[]);
-        return rows.length ? rows.map((row) => `${row.id} · ${row.suite} · ${row.status} · ${row.trials} trials · $${row.cost.toFixed(4)} · ${new Date(row.created).toISOString().slice(0, 16)}${row.error ? ` · ${row.error}` : ""}`).join("\n") : "No benchmark runs.";
+        const rows = withStore(
+          evalsDir(), (
+          db) =>
+            db
+              .prepare(
+                "SELECT r.id AS id, r.suite AS suite, r.status AS status, r.created AS created, r.error AS error, COUNT(t.id) AS" +
+                  " trials, COALESCE(SUM(t.cost),0) AS cost FROM runs r LEFT JOIN trials t ON t.run = r.id GROUP BY r.id ORDER BY" +
+                  " r.created DESC LIMIT ?"
+              ).all(limit) as RunSummaryRow[]);
+        return rows.length
+          ? rows
+              .map((
+                row) =>
+                  `${row.id} · ${row.suite} · ${row.status} · ${row.trials} trials · $${row.cost.toFixed(4)} · ${new Date(row.created).toISOString().slice(0, 16)}${row.error ? ` · ${row.error}` : ""}`
+              ).join("\n")
+          : "No benchmark runs.";
       }
       case "run": {
         if (!params.id) throw new Error("view run needs id");
@@ -153,17 +201,36 @@ export default function (pi: ExtensionAPI) {
           const run = db.prepare("SELECT * FROM runs WHERE id = ?").get(params.id!) as RunRow | undefined;
           if (!run) throw new Error(`no run ${params.id}`);
           const trials = db.prepare("SELECT * FROM trials WHERE run = ? ORDER BY rowid").all(params.id!) as TrialRow[];
-          const scores = db.prepare("SELECT s.target AS target, s.scorer AS scorer, s.score AS score FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run = ?").all(params.id!) as Pick<ScoreRow, "target" | "scorer" | "score">[];
+          const scores = db
+            .prepare(
+              "SELECT s.target AS target, s.scorer AS scorer, s.score AS score FROM scores s JOIN trials t ON s.target = 'trial:' || t.id WHERE t.run = ?"
+            ).all(params.id!) as Pick<ScoreRow, "target" | "scorer" | "score">[];
           return [`${run.id} · suite ${run.suite} · ${run.status}${run.error ? ` · ${run.error}` : ""}`, ...trials.map((trial) => {
             const own = scores.filter((score) => score.target === `trial:${trial.id}`).map((score) => `${score.scorer} ${score.score}`).join(", ");
             const checks = (JSON.parse(trial.checks) as { command: string; code: number }[]).map((check) => `${check.code === 0 ? "ok" : `exit ${check.code}`} ${check.command}`).join("; ");
-            return `${trial.id} ${trial.task} · ${trial.config} (${trial.provider}/${trial.model}) rep ${trial.rep}: ${trial.status} · ${trial.turns} turns · ${trial.tool_calls} tools (${trial.tool_errors} err) · $${trial.cost.toFixed(4)} · ${(trial.duration_ms / 1000).toFixed(0)}s${trial.diff_stat ? ` · ${trial.diff_stat}` : ""}${checks ? `\n  checks: ${checks}` : ""}${own ? `\n  scores: ${own}` : ""}${trial.error ? `\n  error: ${trial.error}` : ""}`;
+            return `${trial.id} ${trial.task} · ${trial.config} (${trial.provider}/${trial.model}) rep ${trial.rep}: ${trial
+              .status} · ${trial.turns} turns · ${trial.tool_calls} tools (${trial.tool_errors} err) · $${trial.cost.toFixed(4)} · ${(trial
+              .duration_ms / 1000).toFixed(0)}s${trial.diff_stat ? ` · ${trial.diff_stat}` : ""}${checks ? `\n  checks: ${checks}` : ""}${own ? `\n  scores: ${own}` : ""}${trial.error ? `\n  error: ${trial.error}` : ""}`;
           })].join("\n");
         });
       }
       case "scores": {
-        const rows = withStore(evalsDir(), (db) => (params.id ? db.prepare("SELECT * FROM scores WHERE target = ? ORDER BY created DESC LIMIT ?").all(params.id, limit) : db.prepare("SELECT * FROM scores ORDER BY created DESC LIMIT ?").all(limit)) as ScoreRow[]);
-        return rows.length ? rows.map((row) => `${new Date(row.created).toISOString().slice(0, 16)} ${row.target} · ${row.scorer} ${row.score}/10 by ${row.judge} · ${row.rationale}${JSON.parse(row.findings).map((item: string) => `\n  - ${item}`).join("")}`).join("\n") : "No scores.";
+        const rows = withStore(
+          evalsDir(), (
+          db) =>
+            (params.id
+              ? db.prepare("SELECT * FROM scores WHERE target = ? ORDER BY created DESC LIMIT ?").all(params.id, limit)
+              : db.prepare("SELECT * FROM scores ORDER BY created DESC LIMIT ?").all(limit)) as ScoreRow[]);
+        return rows.length
+          ? rows
+              .map((
+                row) =>
+                  `${new Date(row.created).toISOString().slice(0, 16)} ${row.target} · ${row.scorer} ${row.score}/10 by ${row.judge} · ${row.rationale}${JSON.parse(
+                    row.findings
+                    ).map((item: string) => `\n  - ${item}`)
+                    .join("")}`
+              ).join("\n")
+          : "No scores.";
       }
       default: throw new Error(`unknown view ${params.view}`);
     }
@@ -199,7 +266,11 @@ export default function (pi: ExtensionAPI) {
       if (!model) throw new Error(`judge model ${spec} is not known`);
       return { scorer, model: model as Model<Api> };
     });
-    await approve(ctx, "Score with an LLM judge?", `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`, signal);
+    await approve(
+      ctx,
+      "Score with an LLM judge?",
+      `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`,
+      signal);
     const lines: string[] = [];
     for (const { scorer, model } of judges) {
       signal?.throwIfAborted();
@@ -220,28 +291,59 @@ export default function (pi: ExtensionAPI) {
     const runtime = await bridgeRuntime(ModelRuntime, ctx.modelRegistry);
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
-    await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"), signal);
+    await approve(
+      ctx,
+      `Run benchmark ${suite.name}?`,
+      [
+        `${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`,
+        `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`,
+        `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`,
+        `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see\
+ only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`
+      ].join("\n"),
+      signal);
     return async () => {
       const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark", ctx), onProgress: onUpdate }, suite, scorers, signal);
       const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
-      return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
+      return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${
+        Object.entries(counts)
+          .map(([status, n]) => `${status} ${n}`)
+          .join(", ") || "no trials"
+      }${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
     };
   }
 
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_read", label: "Evals Read", annotations: { readOnlyHint: true },
-    description: "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the sessions directory (numbers and names only, never message text); usage follows Pi's totals (assistant messages, appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and branch summaries), and an entry a fork copied is counted once. Views: summary, tools (group by tool/model/extension/worker), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs, run (id), scores (id = session:<id> or trial:<id>).",
+    description:
+      "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the" +
+        " sessions directory (numbers and names only, never message text); usage follows Pi's totals (assistant messages," +
+        " appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and" +
+        " branch summaries), and an entry a fork copied is counted once. Views: summary, tools (group by" +
+        " tool/model/extension/worker), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs," +
+        " run (id), scores (id = session:<id> or trial:<id>).",
     parameters: ReadSchema,
     async execute(_id, params, signal) { return text(await read(params, signal)); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_score", label: "Evals Score", annotations: { openWorldHint: true },
-    description: "Score a session's transcript with LLM-judge scorers (evals/scorers/<name>.md). Spends tokens: the user approves each call. The current session by default, or another by id or .jsonl path. The score is stored and readable with eval_read view scores.",
+    description:
+      "Score a session's transcript with LLM-judge scorers (evals/scorers/<name>.md). Spends tokens: the user approves" +
+        " each call. The current session by default, or another by id or .jsonl path. The score is stored and readable" +
+        " with eval_read view scores.",
     parameters: ScoreSchema,
     async execute(_id, params, signal, _onUpdate, ctx) { return text(await score(params, ctx, signal)); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_benchmark", label: "Evals Benchmark", annotations: { openWorldHint: true, destructiveHint: false },
-    description: "Run a benchmark suite (evals/suites/<suite>/): every task × config × repetition in a temporary clone of the task repo at its pinned commit, with a bare SDK session (no extensions, skills or context files) and the task's tools, then the task's checks and the suite's scorers. Validated first (models, credentials, prices, commits), then the user approves; stops at the suite's budget, turn and time limits; eval_cancel or aborting this call cancels it. One run at a time.",
+    description:
+      "Run a benchmark suite (evals/suites/<suite>/): every task × config × repetition in a temporary clone of the" +
+        " task repo at its pinned commit, with a bare SDK session (no extensions, skills or context files) and the task's" +
+        " tools, then the task's checks and the suite's scorers. Validated first (models, credentials, prices, commits)," +
+        " then the user approves; stops at the suite's budget, turn and time limits; eval_cancel or aborting this call" +
+        " cancels it. One run at a time.",
     parameters: BenchSchema,
     async execute(_id, params, signal, onUpdate, ctx) { const run = await benchmark(params, ctx, signal, (line) => onUpdate?.({ content: [{ type: "text", text: line }], details: undefined })); return text(await run()); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_compare", label: "Evals Compare", annotations: { readOnlyHint: true },
-    description: "Compare benchmark runs: per run and config, pass rate over trials with checks, errors, mean cost, duration, tokens and turns, and mean score per scorer; with exactly two groups, the deltas. Trials stopped by budget or cancel are left out.",
+    description:
+      "Compare benchmark runs: per run and config, pass rate over trials with checks, errors, mean cost, duration," +
+        " tokens and turns, and mean score per scorer; with exactly two groups, the deltas. Trials stopped by budget or" +
+        " cancel are left out.",
     parameters: CompareSchema,
     async execute(_id, params) { return text(formatComparison(withStore(evalsDir(), (db) => compareRuns(db, params.runs)))); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_cancel", label: "Evals Cancel", annotations: { destructiveHint: false, idempotentHint: true },
@@ -253,7 +355,10 @@ export default function (pi: ExtensionAPI) {
       return text(cancelled.length ? `Cancelling ${cancelled.join(", ")}.` : params.id ? `No running benchmark ${params.id} in this process.` : "No running benchmarks.");
     } });
 
-  const USAGE = "Usage: /evals dashboard [period] [project] · /evals [summary|skills|sessions] [period] · /evals tools [period] [tool|model|extension|worker] · /evals suites|scorers|runs · /evals run <id> · /evals compare <run> [run…] · /evals benchmark <suite> · /evals score <scorer>[,<scorer>…] · /evals cancel [id]";
+  const USAGE =
+    "Usage: /evals dashboard [period] [project] · /evals [summary|skills|sessions] [period] · /evals tools [period]" +
+      " [tool|model|extension|worker] · /evals suites|scorers|runs · /evals run <id> · /evals compare <run> [run…] ·" +
+      " /evals benchmark <suite> · /evals score <scorer>[,<scorer>…] · /evals cancel [id]";
   pi.registerCommand("evals", { description: "Pi analytics and evals: dashboard, summary, tools, skills, sessions, suites, scorers, runs, run, compare, benchmark, score, cancel", getArgumentCompletions: (prefix) => {
     const values = ["dashboard", "summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "compare", "benchmark", "score", "cancel"];
     const hits = values.filter((value) => value.startsWith(prefix));

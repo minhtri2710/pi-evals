@@ -48,7 +48,13 @@ export function guestPackages(extensions: string[]) {
 }
 
 const METRICS = ["workerTokens", "workerCostUsd", "workerInput", "workerOutput", "workerCacheRead", "workerCacheWrite", "idleMs", "duplicateWork", "fixRounds", "usefulHandoffs"] as const;
-const metricsOf = (value: unknown) => Object.fromEntries(METRICS.flatMap((key) => { const n = (value as Record<string, unknown> | null)?.[key]; return typeof n === "number" && Number.isFinite(n) && n >= 0 ? [[key, n]] : []; })) as SessionMetrics;
+const metricsOf = (value: unknown) =>
+  Object.fromEntries(
+    METRICS.flatMap((key) => {
+      const n = (value as Record<string, unknown> | null)?.[key];
+      return typeof n === "number" && Number.isFinite(n) && n >= 0 ? [[key, n]] : [];
+    })
+  ) as SessionMetrics;
 
 export type GuestRun = {
   workspace: Workspace;
@@ -76,7 +82,10 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
   let grace: ReturnType<typeof setTimeout> | undefined, onStop = () => {};
   try {
     // usePiModules finds Pi through a `pi` command on PATH, as outside a sandbox.
-    const ready = await box.run(`cp -a /workspace/.git /trial.git && mount --bind /trial.git /workspace/.git && mkdir -p /trial/bin && ln -s ${packages.pi}/package.json /trial/bin/pi && git config --global user.name pi-evals && git config --global user.email pi-evals@localhost && git status --short >/dev/null`, { signal: run.stop, timeoutMs: SETUP_MS });
+    const ready = await box.run(
+      `cp -a /workspace/.git /trial.git && mount --bind /trial.git /workspace/.git && mkdir -p /trial/bin && ln -s ${packages.pi}/package.json /trial/bin/pi && git config --global user.name pi-evals && git config --global user.email\
+ pi-evals@localhost && git status --short >/dev/null`,
+      { signal: run.stop, timeoutMs: SETUP_MS });
     if (ready.code !== 0) throw new Error(`the sandbox could not be prepared (exit ${ready.code}): ${ready.output.slice(-500)}`);
     const guest = await box.start(["node", packages.entry], { PATH: "/trial/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", PI_CODING_AGENT_DIR: "/trial/agent", PI_OFFLINE: "1" });
     // A write to a guest that has ended fails; `ended` says so.
@@ -106,7 +115,17 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
         : flights.has(request.id) ? "the request's id is in use"
         : flights.size >= MAX_OPEN_REQUESTS || openBytes + bytes > MAX_OPEN_BYTES ? "too many requests at once" : undefined;
     // The host's addresses and headers stay on the host: a header may hold a key.
-    void send({ type: "spec", spec: { prompt: run.prompt, instructions: run.instructions, tools: run.tools, thinking: run.thinking, extensions: packages.extensions, models: run.models.map(({ headers: _headers, ...model }) => ({ ...model, baseUrl: "https://host.invalid" })) } });
+    void send({
+      type: "spec",
+      spec: {
+        prompt: run.prompt,
+        instructions: run.instructions,
+        tools: run.tools,
+        thinking: run.thinking,
+        extensions: packages.extensions,
+        models: run.models.map(({ headers: _headers, ...model }) => ({ ...model, baseUrl: "https://host.invalid" }))
+      }
+    });
     if (run.stop.aborted) onStop(); else run.stop.addEventListener("abort", onStop, { once: true });
     for await (const line of guest.lines) {
       const bytes = heldBytes(line);

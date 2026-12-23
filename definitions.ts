@@ -45,7 +45,12 @@ export function parseScorer(file: string, source: string): Scorer {
   if (!match) fail(where, "must start with YAML frontmatter between --- lines");
   const meta = object(parse(match![1]!) ?? {}, where);
   only(meta, ["description", "judge"], where);
-  return { name: name(basename(file, ".md"), `${where} file name`), description: text(meta.description, `${where} description`, 300), ...(meta.judge !== undefined ? { judge: model(meta.judge, `${where} judge`) } : {}), rubric: text(match![2]!.trim(), `${where} rubric`, 20_000) };
+  return {
+    name: name(basename(file, ".md"), `${where} file name`),
+    description: text(meta.description, `${where} description`, 300),
+    ...(meta.judge !== undefined ? { judge: model(meta.judge, `${where} judge`) } : {}),
+    rubric: text(match![2]!.trim(), `${where} rubric`, 20_000)
+  };
 }
 
 export function parseTask(file: string, source: string): Task {
@@ -83,7 +88,16 @@ export function parseSuite(suiteName: string, source: string, tasks: Map<string,
     const mode = config.mode === undefined ? undefined : (BENCH_MODES as readonly unknown[]).includes(config.mode) ? config.mode as BenchMode : fail(`${at} mode`, `must be one of ${BENCH_MODES.join(", ")}`);
     const extensions = config.extensions === undefined ? undefined : [...new Set(list(config.extensions, `${at} extensions`).map((ext, j) => text(ext, `${at} extensions[${j}]`, 4096)))];
     const verifierModel = config.verifierModel === undefined ? undefined : model(config.verifierModel, `${at} verifierModel`);
-    return { name: name(config.name, `${at} name`), model: model(config.model, `${at} model`), thinking, ...(maxCostUsd !== undefined ? { maxCostUsd } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}), ...(mode !== undefined ? { mode } : {}), ...(extensions !== undefined ? { extensions } : {}), ...(verifierModel !== undefined ? { verifierModel } : {}) };
+    return {
+      name: name(config.name, `${at} name`),
+      model: model(config.model, `${at} model`),
+      thinking,
+      ...(maxCostUsd !== undefined ? { maxCostUsd } : {}),
+      ...(maxTokens !== undefined ? { maxTokens } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      ...(extensions !== undefined ? { extensions } : {}),
+      ...(verifierModel !== undefined ? { verifierModel } : {})
+    };
   });
   if (!configs.length) fail(where, "needs at least one config");
   if (new Set(configs.map((config) => config.name)).size !== configs.length) fail(where, "config names must be unique");
@@ -101,7 +115,16 @@ export function parseSuite(suiteName: string, source: string, tasks: Map<string,
   if (!Number.isInteger(repetitions) || !Number.isInteger(limits.maxTurns)) fail(where, "repetitions and limits.maxTurns must be whole numbers");
   if (picked.length * configs.length * repetitions > MAX_TRIALS) fail(where, `plans more than ${MAX_TRIALS} trials`);
   const scorers = list(raw.scorers ?? [], `${where} scorers`).map((item, i) => name(item, `${where} scorers[${i}]`));
-  return { name: suiteName, description: raw.description === undefined ? "" : text(raw.description, `${where} description`, 300), tasks: picked, configs, repetitions, scorers: [...new Set(scorers)], ...(raw.judge !== undefined ? { judge: model(raw.judge, `${where} judge`) } : {}), limits };
+  return {
+    name: suiteName,
+    description: raw.description === undefined ? "" : text(raw.description, `${where} description`, 300),
+    tasks: picked,
+    configs,
+    repetitions,
+    scorers: [...new Set(scorers)],
+    ...(raw.judge !== undefined ? { judge: model(raw.judge, `${where} judge`) } : {}),
+    limits
+  };
 }
 
 /** The six canonical A-F configs for comparing solo, budget-matched solo, teamwork, swarm, evidence-swarm and verified-swarm. */
@@ -116,7 +139,14 @@ export function swarmBenchmarkConfigs(
   const teamworkExt = options.teamworkExtension ? { extensions: [options.teamworkExtension] } : {};
   return [
     { name: "a-solo", model: checkedModel, thinking, mode: "solo" },
-    { name: "b-solo-budget", model: checkedModel, thinking, mode: "solo", ...(options.matchedMaxTokens !== undefined ? { maxTokens: options.matchedMaxTokens } : {}), ...(options.matchedMaxCostUsd !== undefined ? { maxCostUsd: options.matchedMaxCostUsd } : {}) },
+    {
+      name: "b-solo-budget",
+      model: checkedModel,
+      thinking,
+      mode: "solo",
+      ...(options.matchedMaxTokens !== undefined ? { maxTokens: options.matchedMaxTokens } : {}),
+      ...(options.matchedMaxCostUsd !== undefined ? { maxCostUsd: options.matchedMaxCostUsd } : {})
+    },
     { name: "c-teamwork", model: checkedModel, thinking, mode: "teamwork", ...teamworkExt },
     { name: "d-swarm", model: checkedModel, thinking, mode: "swarm", ...swarmExt },
     { name: "e-swarm-evidence", model: checkedModel, thinking, mode: "swarm_evidence", ...swarmExt },

@@ -12,7 +12,25 @@ export type Usage = { input?: number; output?: number; cacheRead?: number; cache
  * text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
  * entries with their identity, so a fact two session files share is counted once.
  */
-export type Fact = { key: string; at: number; kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill" | "fallback" | "command" | "offered" | "discovery"; source?: string; provider?: string; model?: string; usage?: Usage; tool?: string; error?: boolean; layer?: "direct" | "nested"; outcome?: Outcome; duration?: number; worker?: string; skill?: string; reference?: string; target?: string; command?: string };
+export type Fact = {
+  key: string;
+  at: number;
+  kind: "assistant" | "usage" | "tool_usage" | "summary" | "tool" | "skill" | "fallback" | "command" | "offered" | "discovery";
+  source?: string;
+  provider?: string;
+  model?: string;
+  usage?: Usage;
+  tool?: string;
+  error?: boolean;
+  layer?: "direct" | "nested";
+  outcome?: Outcome;
+  duration?: number;
+  worker?: string;
+  skill?: string;
+  reference?: string;
+  target?: string;
+  command?: string
+};
 
 /** The facts of one parsed session entry. Usage follows Pi's own totals: assistant messages, usage entries, tool-result usage and summary usage. */
 function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact[] {
@@ -24,7 +42,19 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
   observe(entry, key, at);
   if (entry.type === "message") {
     const message = entry.message;
-    if (message?.role === "assistant" && message.usage) return [{ key, at, kind: "assistant", source: "main", provider: message.provider, model: message.responseModel ?? message.model, usage: message.usage, error: message.stopReason === "error" }];
+    if (message?.role === "assistant" && message.usage)
+      return [
+        {
+          key,
+          at,
+          kind: "assistant",
+          source: "main",
+          provider: message.provider,
+          model: message.responseModel ?? message.model,
+          usage: message.usage,
+          error: message.stopReason === "error"
+        }
+      ];
     if (message?.role === "toolResult") {
       return message.usage ? [{ key: `${key}|usage`, at, kind: "tool_usage", source: `tool:${message.toolName}`, usage: message.usage }] : [];
     }
@@ -137,7 +167,10 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
   for (const path of known.keys()) if (!present.has(path)) { db.prepare("DELETE FROM sessions WHERE path = ?").run(path); removed++; }
   const load = db.prepare("SELECT rowid, key, at, kind, layer, outcome, worker, tool, provider, model FROM facts WHERE path = ? AND key = ? LIMIT 2");
   const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
-  const insert = db.prepare("INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference, target, command) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const insert = db.prepare(
+    "INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost," +
+      " tool, error, layer, outcome, duration, worker, skill, reference, target, command) VALUES (?, ?, ?, ?, ?, ?, ?," +
+      " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   let indexed = 0, done = 0;
   for (const path of files) {
     signal?.throwIfAborted();
@@ -151,7 +184,29 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
     const insertAll = (facts: Fact[]) => {
       for (const fact of facts) {
         const usage = fact.usage;
-        insert.run(path, fact.key, fact.at, fact.kind, fact.source ?? null, fact.provider ?? null, fact.model ?? null, num(usage?.input), num(usage?.output), num(usage?.cacheRead), num(usage?.cacheWrite), usage ? Number(usage.cost?.total) || 0 : null, fact.tool ?? null, fact.error === undefined ? null : fact.error ? 1 : 0, fact.layer ?? null, fact.outcome ?? null, fact.duration ?? null, fact.worker ?? null, fact.skill ?? null, fact.reference ?? null, fact.target ?? null, fact.command ?? null);
+        insert.run(
+          path,
+          fact.key,
+          fact.at,
+          fact.kind,
+          fact.source ?? null,
+          fact.provider ?? null,
+          fact.model ?? null,
+          num(usage?.input),
+          num(usage?.output),
+          num(usage?.cacheRead),
+          num(usage?.cacheWrite),
+          usage ? Number(usage.cost?.total) || 0 : null,
+          fact.tool ?? null,
+          fact.error === undefined ? null : fact.error ? 1 : 0,
+          fact.layer ?? null,
+          fact.outcome ?? null,
+          fact.duration ?? null,
+          fact.worker ?? null,
+          fact.skill ?? null,
+          fact.reference ?? null,
+          fact.target ?? null,
+          fact.command ?? null);
       }
     };
     const saved = row?.resume && sameWorkers ? JSON.parse(row.resume) as Resume : undefined;
@@ -186,7 +241,15 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
         }
         transaction(db, () => {
           db.prepare("DELETE FROM sessions WHERE path = ?").run(path);
-          db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime, workers, resume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(path, header.id ?? null, header.cwd ?? null, header.created ?? null, size, mtime, JSON.stringify(workers), resume && JSON.stringify(resume));
+          db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime, workers, resume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
+            path,
+            header.id ?? null,
+            header.cwd ?? null,
+            header.created ?? null,
+            size,
+            mtime,
+            JSON.stringify(workers),
+            resume && JSON.stringify(resume));
           insertAll(facts);
         });
       }
@@ -200,7 +263,8 @@ const num = (value: unknown) => typeof value === "number" && Number.isFinite(val
 
 export type Filter = { sinceMs?: number; project?: string };
 /** The facts in the filter, each identity once: the copy in the earliest-created session (the original of its forks) stands for all. */
-const OWNED = "f.rowid IN (SELECT id FROM (SELECT f2.rowid AS id, ROW_NUMBER() OVER (PARTITION BY f2.key ORDER BY f2.outcome = 'missing', s2.created IS NULL, s2.created, s2.path) AS n FROM facts f2 JOIN sessions s2 ON s2.path = f2.path) WHERE n = 1)";
+const OWNED =
+  "f.rowid IN (SELECT id FROM (SELECT f2.rowid AS id, ROW_NUMBER() OVER (PARTITION BY f2.key ORDER BY f2.outcome = 'missing', s2.created IS NULL, s2.created, s2.path) AS n FROM facts f2 JOIN sessions s2 ON s2.path = f2.path) WHERE n = 1)";
 function scoped(filter: Filter) {
   const where = [OWNED], params: (string | number)[] = [];
   if (filter.sinceMs !== undefined) { where.push("f.at >= ?"); params.push(filter.sinceMs); }
@@ -209,7 +273,17 @@ function scoped(filter: Filter) {
 }
 
 export type UsageRow = { name: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; count: number };
-export type Summary = { sessions: number; projects: number; totals: UsageRow; byModel: UsageRow[]; bySource: UsageRow[]; tools: { calls: number; errors: number }; nested: { calls: number; errors: number }; assistantErrors: number; fallbacks: Fallbacks };
+export type Summary = {
+  sessions: number;
+  projects: number;
+  totals: UsageRow;
+  byModel: UsageRow[];
+  bySource: UsageRow[];
+  tools: { calls: number; errors: number };
+  nested: { calls: number; errors: number };
+  assistantErrors: number;
+  fallbacks: Fallbacks
+};
 /** Model fallbacks: each failed model with where its work went (target null: no model was left), who switched (the label's first word, or main session), and the busiest UTC hours. */
 export type Fallbacks = { total: number; byModel: { from: string; target: string | null; count: number }[]; bySwitcher: { name: string; count: number }[]; hours: { hour: string; count: number }[] };
 const USAGE_COLUMNS = "COALESCE(SUM(f.input),0) AS input, COALESCE(SUM(f.output),0) AS output, COALESCE(SUM(f.cache_read),0) AS cacheRead, COALESCE(SUM(f.cache_write),0) AS cacheWrite, COALESCE(SUM(f.cost),0) AS cost, COUNT(*) AS count";
@@ -231,8 +305,16 @@ export function summary(db: DatabaseSync, filter: Filter): Summary {
   const fallbacks: Fallbacks = {
     total: Number((db.prepare(`SELECT COUNT(*) AS n ${fallback}`).get(...params) as { n: number }).n),
     byModel: db.prepare(`SELECT f.model AS "from", f.target AS target, COUNT(*) AS count ${fallback} GROUP BY f.model, f.target ORDER BY f.model, count DESC, f.target`).all(...params).map((row) => ({ ...row })) as Fallbacks["byModel"],
-    bySwitcher: db.prepare(`SELECT CASE WHEN f.worker = 'main session' THEN f.worker ELSE substr(f.worker, 1, instr(f.worker || ' ', ' ') - 1) END AS name, COUNT(*) AS count ${fallback} GROUP BY name ORDER BY count DESC, name`).all(...params).map((row) => ({ ...row })) as Fallbacks["bySwitcher"],
-    hours: db.prepare(`SELECT strftime('%Y-%m-%d %H:00', f.at / 1000, 'unixepoch') AS hour, COUNT(*) AS count ${fallback} GROUP BY hour ORDER BY count DESC, hour DESC LIMIT 5`).all(...params).map((row) => ({ ...row })) as Fallbacks["hours"],
+    bySwitcher: db
+      .prepare(
+        `SELECT CASE WHEN f.worker = 'main session' THEN f.worker ELSE substr(f.worker, 1, instr(f.worker || ' ', ' ') - 1) END AS name, COUNT(*) AS count ${fallback} GROUP BY name ORDER BY count DESC, name`
+      ).all(...params)
+      .map((row) => ({ ...row })) as Fallbacks["bySwitcher"],
+    hours: db
+      .prepare(
+        `SELECT strftime('%Y-%m-%d %H:00', f.at / 1000, 'unixepoch') AS hour, COUNT(*) AS count ${fallback} GROUP BY hour ORDER BY count DESC, hour DESC LIMIT 5`
+      ).all(...params)
+      .map((row) => ({ ...row })) as Fallbacks["hours"],
   };
   return { ...scope, totals: { ...totals }, byModel: byModel.map((row) => ({ ...row })), bySource: bySource.map((row) => ({ ...row })), tools: layer("direct"), nested: layer("nested"), assistantErrors, fallbacks };
 }
@@ -251,7 +333,21 @@ function formatFallbacks(f: Fallbacks) {
 }
 
 export type Group = "tool" | "model" | "extension" | "worker";
-export type ToolRow = { tool: string; layer: "direct" | "nested"; group: string; calls: number; errors: number; ok: number; cancelled: number; nonzero: number; missing: number; unknown: number; timed: number; p50: number | null; p95: number | null };
+export type ToolRow = {
+  tool: string;
+  layer: "direct" | "nested";
+  group: string;
+  calls: number;
+  errors: number;
+  ok: number;
+  cancelled: number;
+  nonzero: number;
+  missing: number;
+  unknown: number;
+  timed: number;
+  p50: number | null;
+  p95: number | null
+};
 const dimensions = {
   tool: () => "",
   model: (r: ToolSample) => (r.provider ?? "?") + "/" + (r.model ?? "?"),
@@ -302,7 +398,10 @@ export type CommandRow = { command: string; count: number; direct: number; neste
 export function commandStats(db: DatabaseSync, filter: Filter): CommandRow[] {
   const { sql, params } = scoped(filter);
   const rows = new Map<string, CommandRow>();
-  for (const r of db.prepare(`SELECT f.command AS command, COALESCE(f.worker, 'main') AS worker, COUNT(*) AS count, COUNT(*) FILTER (WHERE f.layer = 'direct') AS direct ${sql} AND f.kind = 'command' GROUP BY f.command, worker ORDER BY worker`).all(...params) as { command: string; worker: string; count: number; direct: number }[]) {
+  for (const r of db
+    .prepare(
+      `SELECT f.command AS command, COALESCE(f.worker, 'main') AS worker, COUNT(*) AS count, COUNT(*) FILTER (WHERE f.layer = 'direct') AS direct ${sql} AND f.kind = 'command' GROUP BY f.command, worker ORDER BY worker`
+    ).all(...params) as { command: string; worker: string; count: number; direct: number }[]) {
     const row = rows.get(r.command) ?? (rows.set(r.command, { command: r.command, count: 0, direct: 0, nested: 0, byWorker: {} }), rows.get(r.command)!);
     row.count += r.count;
     row.direct += r.direct;
@@ -332,10 +431,17 @@ export function lowUseTools(db: DatabaseSync, filter: Filter, below: number): Lo
   const { sql, params } = scoped(filter);
   const rows = new Map<string, LowUseRow>();
   const row = (kind: LowUseRow["kind"], name: string) => rows.get(kind + ":" + name) ?? (rows.set(kind + ":" + name, { name, kind, offered: 0, offeredBy: {}, discovered: 0, calls: 0 }), rows.get(kind + ":" + name)!);
-  for (const r of db.prepare(`SELECT f.tool AS name, f.source AS kind, COALESCE(f.worker, 'main') AS worker, COUNT(DISTINCT f.path) AS n ${sql} AND f.kind = 'offered' GROUP BY f.tool, f.source, worker ORDER BY worker`).all(...params) as { name: string; kind: LowUseRow["kind"]; worker: string; n: number }[]) {
+  for (const r of db
+    .prepare(
+      `SELECT f.tool AS name, f.source AS kind, COALESCE(f.worker, 'main') AS worker, COUNT(DISTINCT f.path) AS n ${sql} AND f.kind = 'offered' GROUP BY f.tool, f.source, worker ORDER BY worker`
+    ).all(...params) as { name: string; kind: LowUseRow["kind"]; worker: string; n: number }[]) {
     row(r.kind, r.name).offeredBy[r.worker] = r.n;
   }
-  for (const r of db.prepare(`SELECT f.tool AS name, f.source AS kind, COUNT(DISTINCT f.path) AS n ${sql} AND f.kind = 'offered' GROUP BY f.tool, f.source`).all(...params) as { name: string; kind: LowUseRow["kind"]; n: number }[]) row(r.kind, r.name).offered = r.n;
+  for (const r of db
+    .prepare(
+      `SELECT f.tool AS name, f.source AS kind, COUNT(DISTINCT f.path) AS n ${sql} AND f.kind = 'offered' GROUP BY f.tool, f.source`
+    ).all(...params) as { name: string; kind: LowUseRow["kind"]; n: number }[])
+    row(r.kind, r.name).offered = r.n;
   const calls = db.prepare(`SELECT f.tool AS name, COUNT(*) AS n ${sql} AND f.kind = 'tool' GROUP BY f.tool`).all(...params) as { name: string; n: number }[];
   for (const r of calls) row("tool", r.name).calls = r.n;
   const discovered = db.prepare(`SELECT f.tool AS name, COUNT(*) AS n ${sql} AND f.kind = 'discovery' GROUP BY f.tool`).all(...params) as { name: string; n: number }[];
@@ -358,7 +464,15 @@ export type SessionRow = { id: string; cwd: string; path: string; last: number; 
 /** Sessions with activity in the filter, newest first. A forked session shows only what it added. */
 export function sessionStats(db: DatabaseSync, filter: Filter, limit: number): SessionRow[] {
   const { sql, params } = scoped(filter);
-  return db.prepare(`SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost, COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct' AND f.error) AS errors, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested') AS nested, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested' AND f.error) AS nestedErrors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`).all(...params, limit).map((row) => ({ ...row })) as SessionRow[];
+  return db
+    .prepare(
+      `SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
+ COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE\
+ f.kind='tool' AND f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct' AND\
+ f.error) AS errors, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested') AS nested, COUNT(*) FILTER\
+ (WHERE f.kind='tool' AND f.layer='nested' AND f.error) AS nestedErrors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`
+    ).all(...params, limit)
+    .map((row) => ({ ...row })) as SessionRow[];
 }
 
 const tokens = (row: Pick<UsageRow, "input" | "output" | "cacheRead" | "cacheWrite">) => row.input + row.output + row.cacheRead + row.cacheWrite;
@@ -392,11 +506,28 @@ export const formatCommands = (rows: CommandRow[]) => rows.length ? [
 ].join("\n") : "No bash commands in this period.";
 export const formatLowUse = (rows: LowUseRow[], below: number) => rows.length ? [
   `Tools and Code Mode namespaces called fewer than ${below} times · calls · api() lookups · sessions offered, by host (0 = only seen called, through a namespace)`,
-  ...rows.map((r) => `  ${(r.kind === "namespace" ? "ns " : "") + r.name}`.padEnd(36) + ` ${String(r.calls).padStart(4)} calls · ${r.discovered} looked up · offered in ${r.offered} sessions${r.offered ? ` (${Object.entries(r.offeredBy).map(([host, n]) => `${host} ${n}`).join(", ")})` : ""}`),
+  ...rows.map((
+    r) =>
+      `  ${(r.kind === "namespace" ? "ns " : "") + r.name}`.padEnd(36) +
+      ` ${String(r.calls).padStart(4)} calls · ${r.discovered} looked up · offered in ${r.offered} sessions${
+        r.offered
+          ? ` (${Object.entries(r.offeredBy)
+              .map(([host, n]) => `${host} ${n}`)
+              .join(", ")})`
+          : ""
+      }`),
 ].join("\n") : `No tool or namespace called fewer than ${below} times.`;
 export const formatSkills = (rows: SkillRow[]) => [
   "Skill evidence · loads (including pages), autoloads and explicit invocations, not proof of use. Only recorded receipts count.",
   ...rows.map(r => [r.count, r.source, r.worker, r.skill, r.reference].filter(Boolean).join("  ")),
   ...rows.length ? [] : ["No skill receipts in this period."],
 ].join("\n");
-export const formatSessions = (rows: SessionRow[]) => rows.length ? rows.map((row) => `${new Date(row.last).toISOString().slice(0, 16)} ${row.id.slice(0, 8)} ${money(row.cost).padStart(9)} ${compact(row.tokens).padStart(7)} tok ${String(row.tools).padStart(5)} direct ${row.errors} err · ${row.nested} nested ${row.nestedErrors} err  ${row.cwd}`).join("\n") : "No sessions in this period.";
+export const formatSessions = (rows: SessionRow[]) =>
+  rows.length
+    ? rows
+        .map((
+          row) =>
+            `${new Date(row.last).toISOString().slice(0, 16)} ${row.id.slice(0,
+              8)} ${money(row.cost).padStart(9)} ${compact(row.tokens).padStart(7)} tok ${String(row.tools).padStart(5)} direct ${row.errors} err · ${row.nested} nested ${row.nestedErrors} err  ${row.cwd}`
+        ).join("\n")
+    : "No sessions in this period.";

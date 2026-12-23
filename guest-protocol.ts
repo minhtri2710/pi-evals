@@ -43,11 +43,35 @@ const IMAGES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 /** The content blocks pi-ai's types give each role. An adapter may send any other as a file, which no estimate here covers. */
 const BLOCKS: Record<Message["role"], readonly string[]> = { system: ["text"], user: ["text", "image"], assistant: ["text", "thinking", "toolCall"], toolResult: ["text", "image"] };
 /** The text fields the adapters read, of a message, its blocks and its tools: each is a string where it is there, as an adapter may take another value for something else than was weighed. */
-const TEXTS = ["text", "thinking", "data", "id", "name", "namespace", "description", "api", "provider", "model", "responseId", "toolCallId", "toolName", "errorMessage", "argumentsError", "textSignature", "thinkingSignature", "thoughtSignature"];
+const TEXTS = [
+  "text",
+  "thinking",
+  "data",
+  "id",
+  "name",
+  "namespace",
+  "description",
+  "api",
+  "provider",
+  "model",
+  "responseId",
+  "toolCallId",
+  "toolName",
+  "errorMessage",
+  "argumentsError",
+  "textSignature",
+  "thinkingSignature",
+  "thoughtSignature"
+];
 const REQUIRED: Record<string, readonly string[]> = { text: ["text"], thinking: ["thinking"], image: ["data"], toolCall: ["id", "name"], tool: ["name"], toolResult: ["toolCallId"] };
 function checkTexts(value: unknown, kind: string) {
   const fields = value as Record<string, unknown> | null;
-  if (!fields || typeof fields !== "object" || TEXTS.some((key) => fields[key] !== undefined && typeof fields[key] !== "string") || REQUIRED[kind]?.some((key) => fields[key] === undefined)) throw new Error(`the request holds a malformed ${kind}`);
+  if (
+    !fields ||
+    typeof fields !== "object" ||
+    TEXTS.some((key) => fields[key] !== undefined && typeof fields[key] !== "string") ||
+    REQUIRED[kind]?.some((key) => fields[key] === undefined))
+    throw new Error(`the request holds a malformed ${kind}`);
 }
 /** About the most memory a line takes with what JSON.parse makes of it: many small values take far more than their text. Counted before parsing. */
 export function heldBytes(line: string): number {
