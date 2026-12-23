@@ -73,7 +73,7 @@ The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidd
 
 `/evals benchmark` returns once you approve it. The run goes on in the background, its progress in the status line, and you are told when it ends. `/evals cancel` stops it. One benchmark runs at a time.
 
-A `/reload` keeps a running benchmark going: its usage and result go to the reloaded session. Quitting Pi, or going to another session, cancels it: Pi waits up to 5 seconds for it to stop its virtual machine and remove its temporary files. A run that needs longer may leave files in the system temp folder and is shown as `interrupted` later.
+A `/reload` keeps a running benchmark going: its usage and result go to the reloaded session. If the reload turned pi-evals off, the benchmark is cancelled after about a minute, unless it ends or you turn pi-evals on again with another `/reload` before that. Quitting Pi, or going to another session, cancels it: Pi waits up to 5 seconds for it to stop its virtual machine and remove its temporary files. A run that needs longer may leave files in the system temp folder and is shown as `interrupted` later.
 
 ## Sandbox
 

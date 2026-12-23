@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import extension, { evalsDir, periodFilter, sessionsRoot, storedSession } from "./index.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
@@ -189,6 +190,26 @@ test("a benchmark a /reload outlived records its usage and result through the in
     assert.deepEqual(usage.map((record) => record.kind), ["eval-benchmark"]);
     assert.match(notes[0]!, /· done ·/);
   } finally { await e.done(); }
+});
+
+test("a /reload that turned the extension off cancels its benchmark after the grace; one that kept it does not", vm, async (t) => {
+  for (const kept of [true, false]) {
+    const e = await load({ hasUI: true });
+    try {
+      const model = await waitingSuite(e);
+      await e.commands.evals.handler("benchmark s", e.ctx);
+      await model.asked;
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      await e.handlers.session_shutdown({ reason: "reload" });
+      if (kept) await e.handlers.session_start({ reason: "reload" }, e.ctx);
+      t.mock.timers.tick(RELOAD_GRACE_MS);
+      t.mock.timers.reset();
+      // A cancel comes first, so the answer released here does not count.
+      model.release();
+      await until(() => !activeRuns().length);
+      assert.equal(withStore(evalsDir(), (db) => db.prepare("SELECT status FROM runs").get()?.status), kept ? "done" : "cancelled");
+    } finally { await e.done(); }
+  }
 });
 
 test("/evals benchmark returns once the run is approved, so /evals cancel can stop it", vm, async () => {
