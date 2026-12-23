@@ -9,7 +9,7 @@ import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
-import { activeRuns, cancelRun, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
+import { activeRuns, cancelRun, endRuns, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import { listSuites, loadScorers, loadSuite } from "./definitions.ts";
 import { digest, judge } from "./judge.ts";
@@ -20,6 +20,8 @@ const TOOL_EXPOSURE = { exposure: "deferred" as const, namespace: { name: "eval"
 const PERIOD = /^(\d{1,4})([hdw])$/;
 const UNIT = { h: 3_600_000, d: 86_400_000, w: 604_800_000 } as const;
 const MAX_LIMIT = 200;
+/** How long leaving a session waits for its cancelled run to stop its VM and remove its files. */
+const SHUTDOWN_MS = 5000;
 
 export const evalsDir = () => join(getAgentDir(), "evals");
 const expandTilde = (path: string) => (path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
@@ -287,8 +289,8 @@ export default function (pi: ExtensionAPI) {
     reloaded.waiting = undefined;
     for (const use of waiting) reach(pi, ctx, use);
   });
-  pi.on("session_shutdown", (event) => {
+  pi.on("session_shutdown", async (event) => {
     if (event.reason === "reload") { reloaded.waiting = []; return; }
-    for (const id of activeRuns()) cancelRun(id);
+    await endRuns(SHUTDOWN_MS);
   });
 }

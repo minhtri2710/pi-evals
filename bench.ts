@@ -100,16 +100,22 @@ function modeInstructions(config: Config): string {
   return "";
 }
 
-/** Runs active in this process, by id; process-wide so a /reload keeps the handle that cancels them. */
-const active = processState("pi-evals.active", () => new Map<string, AbortController>());
+/** Runs active in this process, by id; process-wide so a /reload keeps the handle that cancels them. `ended` resolves when a run is stored. */
+const active = processState("pi-evals.active", () => new Map<string, { controller: AbortController; ended: Promise<void> }>());
 export const activeRuns = () => [...active.keys()];
 export function cancelRun(id: string) {
-  const controller = active.get(id);
-  if (!controller) return false;
-  controller.abort(new Error("cancelled"));
+  const run = active.get(id);
+  if (!run) return false;
+  run.controller.abort(new Error("cancelled"));
   return true;
 }
-
+/** Cancels every run and waits until each has removed its files and is stored, at most `limitMs`. */
+export async function endRuns(limitMs: number) {
+  const ended = [...active].map(([id, run]) => { cancelRun(id); return run.ended; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.all(ended), new Promise((resolve) => { timer = setTimeout(resolve, limitMs); })]);
+  clearTimeout(timer);
+}
 
 const priced = (model: Model<Api>) => model.cost.input + model.cost.output > 0;
 const modelKey = (model: Model<Api>) => `${model.provider}/${model.id}`;
@@ -182,7 +188,8 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   const controller = new AbortController();
   const onExternal = () => controller.abort(new Error("cancelled"));
   if (external?.aborted) onExternal(); else external?.addEventListener("abort", onExternal, { once: true });
-  active.set(id, controller);
+  let onEnded!: () => void;
+  active.set(id, { controller, ended: new Promise((resolve) => { onEnded = resolve; }) });
   const signal = controller.signal;
   const trials: Trial[] = [];
   let spent = 0, status: RunStatus = "done", runError: string | undefined;
@@ -210,7 +217,8 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   } finally {
     external?.removeEventListener("abort", onExternal);
     active.delete(id);
-    withStore(deps.dataDir, (db) => db.prepare("UPDATE runs SET status = ?, ended = ?, error = ? WHERE id = ?").run(status, Date.now(), runError ?? null, id));
+    try { withStore(deps.dataDir, (db) => db.prepare("UPDATE runs SET status = ?, ended = ?, error = ? WHERE id = ?").run(status, Date.now(), runError ?? null, id)); }
+    finally { onEnded(); }
   }
   return { id, status, spentUsd: spent, trials, ...(runError ? { error: runError } : {}) };
 }

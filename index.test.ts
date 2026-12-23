@@ -219,6 +219,7 @@ test("session_shutdown cancels a running benchmark except on reload", vm, async 
     await e.handlers.session_shutdown({ reason: "reload" });
     assert.equal(activeRuns().length, 1, "a reload keeps the run");
     await e.handlers.session_shutdown({ reason: "quit" });
+    assert.equal(withStore(evalsDir(), (db) => db.prepare("SELECT status FROM runs").get()?.status), "cancelled", "Pi exits once the handler returns, so the run is stored by then");
     assert.match((await run).content[0].text, /· cancelled ·/);
     assert.deepEqual(activeRuns(), []);
   } finally { await e.done(); }
