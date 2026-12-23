@@ -567,3 +567,19 @@ test("preflight rejects trial and judge models whose adapters omit the output ca
   const scorers = [{ name: "q", description: "d", rubric: "r", judge: "openai/judge" }];
   await assert.rejects(preflight(s.runtime, spec, scorers), /config chat model openai\/a.*output cap[\s\S]*judge of q model openai\/judge.*output cap/);
 });
+
+test("cancelling during the final judge call keeps the trial and cancels the run", async (t) => {
+  const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
+  t.mock.method(Sandbox.prototype, "run", async () => ({ code: 0, output: "", timedOut: false }));
+  const s = await setup();
+  t.after(() => rm(s.root, { recursive: true, force: true }));
+  const stop = new AbortController();
+  t.mock.method(s.runtime, "complete", async () => { stop.abort(); throw new Error("judge aborted"); });
+  s.faux.setResponses([fauxAssistantMessage("done")]);
+  const spec = suite([task(s.repo, s.first, { checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] });
+  const scorer: Scorer = { name: "q", description: "d", rubric: "r", judge: "faux/judge" };
+  const outcome = await runBenchmark(s.deps, spec, [scorer], stop.signal);
+  assert.equal(outcome.status, "cancelled");
+  assert.deepEqual(outcome.trials.map((trial) => trial.status), ["done"]);
+  withStore(s.data, (db) => assert.equal(db.prepare("SELECT status FROM runs WHERE id = ?").get(outcome.id)?.status, "cancelled"));
+});

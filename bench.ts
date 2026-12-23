@@ -247,7 +247,7 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
       const outcome = await runTrial(deps, id, suite, scorers, item.task, item.config, item.rep, signal, () => spent, (cost) => { spent += cost; });
       trials.push(outcome.trial);
       progress(`${item.task.name} · ${item.config.name} · rep ${item.rep}: ${outcome.trial.status} · $${outcome.trial.costUsd.toFixed(4)}`);
-      if (outcome.trial.status === "cancelled") { status = "cancelled"; break; }
+      if (signal.aborted || outcome.trial.status === "cancelled") { status = "cancelled"; break; }
       if (outcome.judgeBudget || (outcome.trial.status === "budget" && !outcome.configBudgetHit)) { status = "budget"; runError = outcome.judgeBudget; break; }
     }
   } catch (error) {
