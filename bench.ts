@@ -461,7 +461,6 @@ async function scoreTrial(deps: BenchDeps, suite: Suite, scorers: Scorer[], tria
     } catch (error) {
       if (error instanceof JudgeBudgetRefused) return error.message;
       deps.onProgress?.(`scorer ${scorer.name} on ${trial.id} failed: ${message(error)}`); }
-    if (spent() >= suite.limits.maxCostUsd) return "benchmark budget exhausted";
   }
 }
 

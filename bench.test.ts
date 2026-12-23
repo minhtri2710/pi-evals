@@ -118,6 +118,19 @@ test("a judge request the budget cannot cover is not sent and stops later trials
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("the last judge can spend the remaining budget without stopping any work", async (t) => {
+  const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
+  t.mock.method(Sandbox.prototype, "run", async () => ({ code: 0, output: "", timedOut: false }));
+  const s = await setup(0.01);
+  try {
+    s.faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage('{"score": 8, "rationale": "ok", "findings": []}')]);
+    const scorer: Scorer = { name: "q", description: "d", rubric: "r", judge: "faux/judge" };
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }], limits: { ...limits, maxCostUsd: 0.02 } }), [scorer]);
+    assert.equal(outcome.spentUsd, 0.02);
+    assert.equal(outcome.status, "done");
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("the turn limit stops a trial that keeps calling tools", vm, async () => {
   const s = await setup();
   try {
