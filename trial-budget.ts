@@ -15,6 +15,18 @@ export type TrialBudget = {
   refused: (reason: string) => void;
 };
 
+/** The response adapters that either omit the cap by configuration or reject it for ChatGPT sign-in. */
+export async function outputCapProblem(runtime: ModelRuntime, model: Model<Api>, options?: SimpleStreamOptions): Promise<string | undefined> {
+  if (model.api !== "openai-responses" && model.api !== "openai-codex-responses") return;
+  if ((model.compat as { supportsMaxOutputTokens?: boolean } | undefined)?.supportsMaxOutputTokens === false) return "its adapter disables the output cap";
+  if (model.api !== "openai-responses" || model.provider !== "openai") return;
+  const resolved = await runtime.getAuth(model, { apiKey: options?.apiKey, env: options?.env, signal: options?.signal });
+  const apiKey = options?.apiKey ?? resolved?.auth.apiKey;
+  if ((resolved?.auth.baseUrl ?? model.baseUrl) === "https://api.openai.com/v1" && !apiKey?.startsWith("sk-")) {
+    return "ChatGPT sign-in does not support the output cap; use an OpenAI API key";
+  }
+}
+
 /**
  * `runtime` with every chat request, of the session and of the workers its extensions start (they reach models through the
  * session's registry, which is this runtime), first fitted into the budget. Requests run side by side, so the most each may
@@ -23,6 +35,8 @@ export type TrialBudget = {
 export function budgetedRuntime(runtime: ModelRuntime, budget: TrialBudget): ModelRuntime {
   let reserved = 0, inFlight = 0, waiting: (() => void)[] = [];
   const admit = async (model: Model<Api>, context: Context, options: SimpleStreamOptions | undefined) => {
+    const problem = await outputCapProblem(runtime, model, options);
+    if (problem) return { refused: problem };
     const weighed = budget.weigh?.(context) ?? context, whole = capRequest(model, weighed, options, Number.MAX_SAFE_INTEGER);
     for (;;) {
       const stopped = budget.stopped();

@@ -33,7 +33,7 @@ import { weighed } from "./guest-protocol.ts";
 import { guestPackages, runGuestSession } from "./guest-session.ts";
 import { computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
 import { transaction, withStore } from "./store.ts";
-import { budgetedRuntime } from "./trial-budget.ts";
+import { budgetedRuntime, outputCapProblem } from "./trial-budget.ts";
 
 export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "cancelled";
 export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
@@ -149,6 +149,10 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
     const model = runtimeModel(runtime, spec);
     if (!model) return void problems.push(`${role} model ${spec} is not known`);
     if (!(await runtime.checkAuth(model.provider, { signal }))) problems.push(`${role} model ${spec} has no credentials`);
+    else {
+      const cap = await outputCapProblem(runtime, model, { signal });
+      if (cap) problems.push(`${role} model ${spec} cannot be budgeted: ${cap}`);
+    }
     if (!priced(model) && !suite.limits.allowUnpriced) problems.push(`${role} model ${spec} has no catalog price, so the budget cannot be enforced (set limits.allowUnpriced: true to run it anyway)`);
   };
   for (const config of suite.configs) {
@@ -435,6 +439,8 @@ async function scoreTrial(deps: BenchDeps, suite: Suite, scorers: Scorer[], tria
   const checks = trial.checks.length ? `\n\nCHECKS RUN AFTER THE AGENT (by the harness, trusted):\n${trial.checks.map((check) => `${check.command} -> exit ${check.code}${check.timedOut ? " (timed out)" : ""}`).join("\n")}` : "";
   const transcript = digest(messages) + checks;
   const complete: Complete = async (model, context, abort) => {
+    const cap = await outputCapProblem(deps.runtime, model, { signal: abort });
+    if (cap) throw new Error(cap);
     const capped = capRequest(model, context, { signal: abort }, suite.limits.maxCostUsd - spent());
     if ("refused" in capped) throw new Error(capped.refused);
     const answer = await deps.runtime.complete(model, context, capped.options);

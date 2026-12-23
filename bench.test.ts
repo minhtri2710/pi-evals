@@ -548,3 +548,18 @@ test("guest mounts require a package and exclude the Pi agent config directory",
     assert.deepEqual(Object.values(packageMount(join(pkg, "index.ts"), "/extension").mounts), [base === "git" ? pkg : join(agent, base)]);
   }
 });
+
+test("preflight rejects trial and judge models whose adapters omit the output cap", async (t) => {
+  const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
+  t.mock.method(Sandbox.prototype, "run", async () => ({ code: 0, output: "git", timedOut: false }));
+  const s = await setup();
+  t.after(() => rm(s.root, { recursive: true, force: true }));
+  const model = { ...s.faux.models[0]!, provider: "openai", api: "openai-responses", baseUrl: "https://api.openai.com/v1" };
+  const judgeModel = { ...model, id: "judge", api: "openai-codex-responses", compat: { supportsMaxOutputTokens: false } };
+  t.mock.method(s.runtime, "getModel", (_provider: string, id: string) => id === "judge" ? judgeModel : model);
+  t.mock.method(s.runtime, "checkAuth", async () => ({ type: "api_key" }));
+  t.mock.method(s.runtime, "getAuth", async () => ({ auth: { apiKey: "fake-chatgpt-token" } }));
+  const spec = suite([task(s.repo, s.first)], { configs: [{ name: "chat", model: "openai/a", thinking: "off" }] });
+  const scorers = [{ name: "q", description: "d", rubric: "r", judge: "openai/judge" }];
+  await assert.rejects(preflight(s.runtime, spec, scorers), /config chat model openai\/a.*output cap[\s\S]*judge of q model openai\/judge.*output cap/);
+});
