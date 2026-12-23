@@ -186,6 +186,9 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
   const signal = controller.signal;
   const trials: Trial[] = [];
   let spent = 0, status: RunStatus = "done", runError: string | undefined;
+  const { onProgress } = deps;
+  // Progress is only for show: a listener that throws must not end a run that spends money.
+  deps = { ...deps, onProgress: (line) => { try { onProgress?.(line); } catch {} } };
   const progress = (line: string) => deps.onProgress?.(`${id} ${line}`);
   try {
     withStore(deps.dataDir, (db) => db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES (?, ?, 'running', ?, ?, ?)").run(id, suite.name, Date.now(), process.pid, JSON.stringify({ suite, scorers: scorers.map((scorer) => scorer.name) })));

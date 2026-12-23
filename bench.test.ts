@@ -235,6 +235,15 @@ test("a model error Pi retried with success does not fail the trial", vm, async 
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("a progress listener that throws does not end the run", vm, async () => {
+  const s = await setup();
+  try {
+    s.faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage("done")]);
+    const outcome = await runBenchmark({ ...s.deps, onProgress: () => { throw new Error("stale"); } }, suite([task(s.repo, s.first, { checks: [] })]), []);
+    assert.deepEqual([outcome.status, outcome.error, outcome.trials.length], ["done", undefined, 2]);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("one benchmark runs at a time in a process", async () => {
   const s = await setup();
   try {
