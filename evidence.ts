@@ -100,12 +100,26 @@ const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
  */
 export function offeredNamespaces(section: unknown): string[] {
   if (typeof section !== "string") return [];
-  const start = section.indexOf("Namespaces of tools scripts can call");
+  const lines = section.split("\n");
+  const start = lines.indexOf('Namespaces of tools scripts can call; a namespace is not a tool, api("<namespace>") shows its tools:');
   if (start < 0) return [];
   const names: string[] = [];
-  for (const line of section.slice(section.indexOf("\n", start) + 1).split("\n")) {
-    const found = /^- ([A-Za-z0-9_.-]{1,64})(?=:| \(|$)/.exec(line);
+  let declaration: string | undefined, inSignature = false;
+  for (const [i, line] of lines.entries()) {
+    if (i <= start) continue;
     if (line === "</codemode>") break;
+    if (declaration) {
+      if (inSignature && line === "```") { declaration = undefined; inSignature = false; }
+      else if (line === "codemode tool declaration:" && lines[i + 1] === "```ts"
+        && lines[i + 2]?.startsWith('declare const tools: { ' + declaration + '(')) inSignature = true;
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      declaration = /^### `([A-Za-z_$][\w$]*)`/.exec(line)?.[1];
+      if (!declaration) break;
+      continue;
+    }
+    const found = /^- ([A-Za-z0-9_.-]{1,64})(?=:| \(|$)/.exec(line);
     if (found) names.push(found[1]!);
   }
   return names;

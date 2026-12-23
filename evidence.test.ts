@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { codemodeSection } from "@earendil-works/pi-codemode/discovery";
 import { commandStats, indexSessions, lowUseTools, summary, skillStats, toolStats } from "./analytics.ts";
-import { observeTools } from "./evidence.ts";
+import { observeTools, offeredNamespaces } from "./evidence.ts";
 import { withStoreAsync } from "./store.ts";
 
 const timestamp = "2026-12-01T00:00:00Z";
@@ -18,6 +19,19 @@ const result = { role: "toolResult", toolCallId: "c", toolName: "codemode", dura
   nestedCalls: { calls: [{ id: "c/1", name: "read", status: "error", durationMs: 3, arguments: { path: "secret" } }, { id: "c/2", name: "bash", status: "error" }, { id: "c/3", name: "edit", status: "unfinished" }, { id: "c/4", name: "read", status: "unfinished" }], complete: false },
   details: { calls: [{ id: "c/1", name: "read", status: "error", error: "secret" }, { id: "c/2", name: "bash", status: "cancelled" }, { id: "c/?", name: "read", status: "cancelled" }, { id: "c/?", name: "edit", status: "error" }, { id: "c/?", name: "edit", status: "error" }] } };
 const lines = (...items: object[]) => items.map(i => JSON.stringify(i)).join("\n") + "\n";
+
+test("Code Mode declarations do not add offered namespace names", () => {
+  const section = codemodeSection({
+    namespaces: [{ name: "alpha" }, { name: "beta" }, { name: "gamma", pending: true }],
+    tools: [
+      { name: "alpha_tool", namespace: "alpha", description: "Usage:\n- ffgrep: prefer bare identifiers" },
+      { name: "beta_tool", namespace: "beta", description: "Example:\n```ts\nexample()\n```\n- example: use this form" },
+    ],
+  }, 1000);
+  assert.deepEqual(offeredNamespaces(section), ["alpha", "beta", "gamma"]);
+  const incomplete = section!.slice(0, section!.lastIndexOf("codemode tool declaration:")) + "- ambiguous: not a namespace";
+  assert.deepEqual(offeredNamespaces(incomplete), ["alpha", "beta"]);
+});
 
 test("native and Code Mode receipts describe one call; duplicates, branches, missing and retry keep their identities", async t => {
   const dir = await mkdtemp(join(tmpdir(), "eval-evidence-"));
