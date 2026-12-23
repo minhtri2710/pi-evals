@@ -9,6 +9,7 @@ import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import extension, { evalsDir, periodFilter, sessionsRoot, storedSession } from "./index.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { activeRuns } from "./bench.ts";
+import { withStore } from "./store.ts";
 /** Boots a Gondolin microVM, which cannot nest: skipped only inside the sandbox's guest, marked by the variable only it sets. */
 const vm = { skip: process.env.PI_SANDBOX_GUEST === "1" && "boots a Gondolin microVM, which cannot nest inside the sandbox guest; runs on the host" };
 
@@ -29,12 +30,12 @@ async function load(options: { hasUI: boolean; confirm?: boolean }) {
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   runtime.registerNativeProvider(faux.provider);
   const registry = new ModelRegistry(runtime);
-  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, handlers: Record<string, any> = {}, usage: any[] = [], confirms: string[] = [];
+  const tools: Record<string, any> = {}, commands: Record<string, any> = {}, handlers: Record<string, any> = {}, usage: any[] = [], confirms: string[] = [], notes: string[] = [];
   const pi = { registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (event: string, handler: any) => { handlers[event] = handler; }, appendUsage: (record: any) => usage.push(record), getSettings: () => ({}) } as any;
   extension(pi);
   const branch = [{ role: "user", content: "fix the bug" }, { role: "assistant", content: [{ type: "text", text: "fixed" }] }];
-  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: () => {}, setStatus: () => {} } } as any;
-  return { agentDir, faux, tools, commands, handlers, usage, confirms, ctx, done: () => rm(agentDir, { recursive: true, force: true }) };
+  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: (text: string) => notes.push(text), setStatus: () => {} } } as any;
+  return { agentDir, faux, pi, tools, commands, handlers, usage, confirms, notes, ctx, done: () => rm(agentDir, { recursive: true, force: true }) };
 }
 
 test("all five tools share the deferred eval namespace; read-only ones say so", async () => {
@@ -147,6 +148,44 @@ test("a session file is read without being rewritten", async () => {
     assert.equal(stored.messages.length, 1, "a version 1 session is migrated in memory");
     assert.equal(execFileSync("cat", [file], { encoding: "utf8" }), source);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+/** A suite `s` of one trial whose model answers only when `release` is called or its request is aborted; `asked` resolves once it is asked. */
+async function waitingSuite(e: Awaited<ReturnType<typeof load>>) {
+  const repo = join(e.agentDir, "repo");
+  await mkdir(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-q"); await writeFile(join(repo, "a"), "a"); git("add", "."); git("commit", "-qm", "init");
+  await mkdir(join(evalsDir(), "suites", "s", "tasks"), { recursive: true });
+  await writeFile(join(evalsDir(), "suites", "s", "suite.yaml"), "configs: [{ name: a, model: faux/m }]\nlimits: { maxCostUsd: 1 }\n");
+  await writeFile(join(evalsDir(), "suites", "s", "tasks", "t.yaml"), `repo: ${repo}\ncommit: ${git("rev-parse", "HEAD")}\nprompt: p\n`);
+  let release!: () => void, onAsked!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; }), asked = new Promise<void>((resolve) => { onAsked = resolve; });
+  e.faux.setResponses([async (_context: any, options: any) => { onAsked(); options?.signal?.addEventListener("abort", release); await released; return fauxAssistantMessage("done"); }]);
+  return { asked, release };
+}
+const until = async (what: () => boolean) => { while (!what()) await new Promise((resolve) => setTimeout(resolve, 20)); };
+
+test("a benchmark a /reload outlived records its usage and result through the instance that replaced the old one", vm, async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const s = await waitingSuite(e);
+    void e.commands.evals.handler("benchmark s", e.ctx);
+    await s.asked;
+    await e.handlers.session_shutdown({ reason: "reload" });
+    const stale = () => { throw new Error("stale"); };
+    e.pi.appendUsage = stale;
+    const ui = e.ctx.ui;
+    Object.defineProperty(e.ctx, "ui", { get: stale });
+    s.release();
+    await until(() => !activeRuns().length);
+    const usage: any[] = [], notes: string[] = [];
+    extension({ ...e.pi, appendUsage: (record: any) => usage.push(record) });
+    await e.handlers.session_start({ reason: "reload" }, { ui: { ...ui, notify: (text: string) => notes.push(text) } });
+    await until(() => notes.length > 0);
+    assert.deepEqual(usage.map((record) => record.kind), ["eval-benchmark"]);
+    assert.match(notes[0]!, /· done ·/);
+  } finally { await e.done(); }
 });
 
 test("session_shutdown cancels a running benchmark except on reload", vm, async () => {

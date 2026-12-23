@@ -7,12 +7,12 @@ import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
-import { runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { activeRuns, cancelRun, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import { listSuites, loadScorers, loadSuite } from "./definitions.ts";
 import { digest, judge } from "./judge.ts";
-import { bridgeRuntime } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { withStore, withStoreAsync } from "./store.ts";
 
 /** Codemode reaches these tools as one deferred namespace: the prompt lists a line for it, and api() shows the tools. */
@@ -62,6 +62,19 @@ export async function storedSession(path: string) {
   return { id: header.id, messages: SessionManager.inMemory(header.cwd || process.cwd(), undefined, entries).buildSessionContext().messages };
 }
 
+type Use = (pi: ExtensionAPI, ctx: ExtensionContext) => void;
+/** The instance a /reload put in place of the last one (`next`), and, while the reload is under way, what is kept for it. */
+const reloaded = processState("pi-evals.reloaded", (): { next?: { pi: ExtensionAPI; ctx: ExtensionContext }; waiting?: Use[] } => ({}));
+/**
+ * Does `use` with the pi and ctx a run was started with. A /reload keeps the run but makes both throw: then the instance
+ * that replaced them does it, once it has started. Never throws.
+ */
+function reach(pi: ExtensionAPI, ctx: ExtensionContext, use: Use) {
+  try { return use(pi, ctx); } catch {}
+  if (reloaded.waiting) reloaded.waiting.push(use);
+  else if (reloaded.next) try { use(reloaded.next.pi, reloaded.next.ctx); } catch {}
+}
+
 /** Asks the user before anything is spent; without a UI it refuses: spending is never unattended. */
 async function approve(ctx: ExtensionContext, title: string, body: string, signal?: AbortSignal) {
   if (!ctx.hasUI) throw new Error("This spends model tokens and needs the user's approval, which is not possible without a UI.");
@@ -100,7 +113,7 @@ export default function (pi: ExtensionAPI) {
     await pass;
     return withStore(evalsDir(), fn);
   }
-  const spend = (kind: string) => (provider: string, model: string, usage: UsageRecord["usage"]) => { try { pi.appendUsage({ kind, provider, model, usage }); } catch {} };
+  const spend = (kind: string, ctx: ExtensionContext) => (provider: string, model: string, usage: UsageRecord["usage"]) => reach(pi, ctx, (pi) => pi.appendUsage({ kind, provider, model, usage }));
 
   async function read(params: { view: string; group?: Group; period?: string; project?: string; id?: string; limit?: number }, signal?: AbortSignal): Promise<string> {
     const limit = params.limit ?? 20;
@@ -185,7 +198,7 @@ export default function (pi: ExtensionAPI) {
     for (const { scorer, model } of judges) {
       signal?.throwIfAborted();
       const verdict = await judge((m, context, abort) => ctx.modelRegistry.complete(m, context, { signal: abort }), model, scorer, transcript, signal);
-      if (verdict.message.usage) spend("eval-judge")(model.provider, model.id, verdict.message.usage);
+      if (verdict.message.usage) spend("eval-judge", ctx)(model.provider, model.id, verdict.message.usage);
       saveScore(evalsDir(), target, scorer.name, `${model.provider}/${model.id}`, verdict);
       lines.push(`${scorer.name}: ${verdict.score}/10 · ${verdict.rationale}${verdict.findings.map((item) => `\n  - ${item}`).join("")}`);
     }
@@ -198,7 +211,7 @@ export default function (pi: ExtensionAPI) {
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
     await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"), signal);
-    const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark"), onProgress: onUpdate }, suite, scorers, signal);
+    const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark", ctx), onProgress: onUpdate }, suite, scorers, signal);
     const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
     return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
   }
@@ -250,12 +263,22 @@ export default function (pi: ExtensionAPI) {
       else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb });
       else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] });
       else if (verb === "compare" && rest.length) out = formatComparison(withStore(evalsDir(), (db) => compareRuns(db, rest)));
-      else if (verb === "benchmark" && rest.length === 1) { ctx.ui.notify(`Benchmark ${rest[0]} starting; /evals cancel stops it.`, "info"); out = await benchmark({ suite: rest[0]! }, ctx, undefined, (line) => ctx.ui.setStatus("pi-evals", line)); ctx.ui.setStatus("pi-evals", undefined); }
+      else if (verb === "benchmark" && rest.length === 1) { ctx.ui.notify(`Benchmark ${rest[0]} starting; /evals cancel stops it.`, "info"); out = await benchmark({ suite: rest[0]! }, ctx, undefined, (line) => reach(pi, ctx, (_pi, ctx) => ctx.ui.setStatus("pi-evals", line))); reach(pi, ctx, (_pi, ctx) => { ctx.ui.setStatus("pi-evals", undefined); ctx.ui.notify(out, "info"); }); return; }
       else if (verb === "score" && rest.length === 1) out = await score({ scorers: rest[0]!.split(",") }, ctx);
       else if (verb === "cancel" && rest.length <= 1) { const ids = rest[0] ? [rest[0]] : activeRuns(); const done = ids.filter(cancelRun); out = done.length ? `Cancelling ${done.join(", ")}.` : "No running benchmarks."; }
       else { ctx.ui.notify(USAGE, "warning"); return; }
       ctx.ui.notify(out, "info");
     } catch (error) { ctx.ui.setStatus("pi-evals", undefined); ctx.ui.notify(message(error), "error"); }
   } });
-  pi.on("session_shutdown", (event) => { if (event.reason !== "reload") for (const id of activeRuns()) cancelRun(id); });
+  pi.on("session_start", (event, ctx) => {
+    if (event.reason !== "reload") return;
+    const waiting = reloaded.waiting ?? [];
+    reloaded.next = { pi, ctx };
+    reloaded.waiting = undefined;
+    for (const use of waiting) reach(pi, ctx, use);
+  });
+  pi.on("session_shutdown", (event) => {
+    if (event.reason === "reload") { reloaded.waiting = []; return; }
+    for (const id of activeRuns()) cancelRun(id);
+  });
 }
