@@ -122,7 +122,7 @@ const deltaLine = (a: Group, b: Group, scorers: string[]) => {
   return [
     `  pass ${ra === undefined || rb === undefined ? "-" : signed((rb - ra) * 100, "pp")} · cost ${relative(a.costUsd,
       b.costUsd)} · duration ${relative(a.durationMs, b.durationMs)} · tokens ${relative(a.tokens, b.tokens)}${perSuccess}${tokensPerSuccess}`,
-    ...scorers.filter((scorer) => a.scores[scorer] && b.scores[scorer]).map((scorer) => `  ${scorer} ${signed(b.scores[scorer]!.mean - a.scores[scorer]!.mean)}`),
+    ...scorers.filter((scorer) => Object.hasOwn(a.scores, scorer) && Object.hasOwn(b.scores, scorer)).map((scorer) => `  ${scorer} ${signed(b.scores[scorer]!.mean - a.scores[scorer]!.mean)}`),
   ];
 };
 
@@ -138,7 +138,7 @@ export function formatComparison(groups: Group[]) {
         (group.durationMs / 1000).toFixed(0)}s/trial · ${compact(group.tokens)} tokens/trial · ${group.turns.toFixed(1)} turns/trial${
         group.costPerSuccess !== undefined && group.tokensPerSuccess !== undefined ? ` · ${money(group.costPerSuccess)}/pass · ${compact(group.tokensPerSuccess)} tokens/pass` : ""}`,
       ...(extra ? [extra] : []),
-      ...scorers.map((scorer) => `  ${scorer}: ${group.scores[scorer] ? `${group.scores[scorer]!.mean.toFixed(2)}/10 (n=${group.scores[scorer]!.n})` : "-"}`),
+      ...scorers.map((scorer) => `  ${scorer}: ${Object.hasOwn(group.scores, scorer) ? `${group.scores[scorer]!.mean.toFixed(2)}/10 (n=${group.scores[scorer]!.n})` : "-"}`),
     ].join("\n");
   });
   if (groups.length === 2) {

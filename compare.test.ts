@@ -28,6 +28,9 @@ test("compareRuns computes per-success cost and tokens and formatComparison hand
       assert.equal(two[0]!.tokensPerSuccess, 3000);
       assert.equal(two[1]!.costPerSuccess, 0.4);
       assert.equal(two[1]!.tokensPerSuccess, 800);
+      const partial = formatComparison([{ ...two[0]!, scores: { constructor: { mean: 8, n: 1 } } }, two[1]!]);
+      assert.match(partial, /constructor: -/);
+      assert.doesNotMatch(partial, /NaN/);
       const formattedTwo = formatComparison(two);
       assert.match(formattedTwo, /\$1\.50\/pass · 3(\.0)?k tokens\/pass/);
       assert.match(formattedTwo, /Delta, b vs a:/);
