@@ -61,6 +61,8 @@ The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidd
 
 ## Running and cancelling
 
+`/evals benchmark` returns once you approve it. The run goes on in the background, its progress in the status line, and you are told when it ends. `/evals cancel` stops it. One benchmark runs at a time.
+
 A `/reload` keeps a running benchmark going: its usage and result go to the reloaded session.
 
 ## Sandbox

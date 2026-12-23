@@ -170,7 +170,7 @@ test("a benchmark a /reload outlived records its usage and result through the in
   const e = await load({ hasUI: true });
   try {
     const s = await waitingSuite(e);
-    void e.commands.evals.handler("benchmark s", e.ctx);
+    await e.commands.evals.handler("benchmark s", e.ctx);
     await s.asked;
     await e.handlers.session_shutdown({ reason: "reload" });
     const stale = () => { throw new Error("stale"); };
@@ -185,6 +185,19 @@ test("a benchmark a /reload outlived records its usage and result through the in
     await until(() => notes.length > 0);
     assert.deepEqual(usage.map((record) => record.kind), ["eval-benchmark"]);
     assert.match(notes[0]!, /· done ·/);
+  } finally { await e.done(); }
+});
+
+test("/evals benchmark returns once the run is approved, so /evals cancel can stop it", vm, async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const s = await waitingSuite(e);
+    await e.commands.evals.handler("benchmark s", e.ctx);
+    await s.asked;
+    await e.commands.evals.handler("cancel", e.ctx);
+    await until(() => e.notes.length === 3);
+    assert.match(e.notes[1]!, /^Cancelling run-/);
+    assert.match(e.notes[2]!, /· cancelled ·/);
   } finally { await e.done(); }
 });
 

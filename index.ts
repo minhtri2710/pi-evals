@@ -205,15 +205,18 @@ export default function (pi: ExtensionAPI) {
     return `${target}\n${lines.join("\n")}\n(Judge output is model opinion, not verification.)`;
   }
 
+  /** Checks the suite and asks the user; the function it returns runs it. */
   async function benchmark(params: { suite: string }, ctx: ExtensionContext, signal?: AbortSignal, onUpdate?: (line: string) => void) {
     const { suite, scorers } = await loadSuite(evalsDir(), params.suite);
     const runtime = await bridgeRuntime(ModelRuntime, ctx.modelRegistry);
     await preflight(runtime, suite, scorers, signal);
     const trials = suite.tasks.length * suite.configs.length * suite.repetitions;
     await approve(ctx, `Run benchmark ${suite.name}?`, [`${trials} trials: ${suite.tasks.length} tasks × ${suite.configs.length} configs (${suite.configs.map((config) => `${config.name}=${config.model}/${config.thinking}`).join(", ")}) × ${suite.repetitions} reps.`, `Budget $${suite.limits.maxCostUsd} for trials and judges; ${suite.limits.maxTurns} turns and ${suite.limits.trialMinutes} min per trial.`, `Scorers: ${scorers.map((scorer) => scorer.name).join(", ") || "none"}.`, `Each trial runs in a temporary clone. Setup, the agent's bash and the checks run in Gondolin microVMs that see only the clone: setup with public HTTP(S) to fetch dependencies, the agent without network, checks${suite.tasks.some((task) => task.network) ? " with public HTTP(S) for tasks with network: true" : " without network"}.`].join("\n"), signal);
-    const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark", ctx), onProgress: onUpdate }, suite, scorers, signal);
-    const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
-    return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
+    return async () => {
+      const outcome = await runBenchmark({ dataDir: evalsDir(), runtime, report: spend("eval-benchmark", ctx), onProgress: onUpdate }, suite, scorers, signal);
+      const counts = outcome.trials.reduce<Record<string, number>>((acc, trial) => ({ ...acc, [trial.status]: (acc[trial.status] ?? 0) + 1 }), {});
+      return `${outcome.id} · ${outcome.status} · $${outcome.spentUsd.toFixed(4)} spent · ${Object.entries(counts).map(([status, n]) => `${status} ${n}`).join(", ") || "no trials"}${outcome.error ? `\n${outcome.error}` : ""}\n\n${outcome.trials.length ? formatComparison(withStore(evalsDir(), (db) => compareRuns(db, [outcome.id]))) : ""}`;
+    };
   }
 
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_read", label: "Evals Read", annotations: { readOnlyHint: true },
@@ -227,7 +230,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_benchmark", label: "Evals Benchmark", annotations: { openWorldHint: true, destructiveHint: false },
     description: "Run a benchmark suite (evals/suites/<suite>/): every task × config × repetition in a temporary clone of the task repo at its pinned commit, with a bare SDK session (no extensions, skills or context files) and the task's tools, then the task's checks and the suite's scorers. Validated first (models, credentials, prices, commits), then the user approves; stops at the suite's budget, turn and time limits; eval_cancel or aborting this call cancels it. One run at a time.",
     parameters: BenchSchema,
-    async execute(_id, params, signal, onUpdate, ctx) { return text(await benchmark(params, ctx, signal, (line) => onUpdate?.({ content: [{ type: "text", text: line }], details: undefined }))); } });
+    async execute(_id, params, signal, onUpdate, ctx) { const run = await benchmark(params, ctx, signal, (line) => onUpdate?.({ content: [{ type: "text", text: line }], details: undefined })); return text(await run()); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_compare", label: "Evals Compare", annotations: { readOnlyHint: true },
     description: "Compare benchmark runs: per run and config, pass rate over trials with checks, errors, mean cost, duration, tokens and turns, and mean score per scorer; with exactly two groups, the deltas. Trials stopped by budget or cancel are left out.",
     parameters: CompareSchema,
@@ -263,12 +266,19 @@ export default function (pi: ExtensionAPI) {
       else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb });
       else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] });
       else if (verb === "compare" && rest.length) out = formatComparison(withStore(evalsDir(), (db) => compareRuns(db, rest)));
-      else if (verb === "benchmark" && rest.length === 1) { ctx.ui.notify(`Benchmark ${rest[0]} starting; /evals cancel stops it.`, "info"); out = await benchmark({ suite: rest[0]! }, ctx, undefined, (line) => reach(pi, ctx, (_pi, ctx) => ctx.ui.setStatus("pi-evals", line))); reach(pi, ctx, (_pi, ctx) => { ctx.ui.setStatus("pi-evals", undefined); ctx.ui.notify(out, "info"); }); return; }
+      else if (verb === "benchmark" && rest.length === 1) {
+        ctx.ui.notify(`Benchmark ${rest[0]} starting; /evals cancel stops it.`, "info");
+        const run = await benchmark({ suite: rest[0]! }, ctx, undefined, (line) => reach(pi, ctx, (_pi, ctx) => ctx.ui.setStatus("pi-evals", line)));
+        // Not awaited: Pi takes the next command, /evals cancel too, only after this handler returns.
+        const end = (out: string, level: "info" | "error") => reach(pi, ctx, (_pi, ctx) => { ctx.ui.setStatus("pi-evals", undefined); ctx.ui.notify(out, level); });
+        void run().then((out) => end(out, "info"), (error) => end(message(error), "error"));
+        return;
+      }
       else if (verb === "score" && rest.length === 1) out = await score({ scorers: rest[0]!.split(",") }, ctx);
       else if (verb === "cancel" && rest.length <= 1) { const ids = rest[0] ? [rest[0]] : activeRuns(); const done = ids.filter(cancelRun); out = done.length ? `Cancelling ${done.join(", ")}.` : "No running benchmarks."; }
       else { ctx.ui.notify(USAGE, "warning"); return; }
       ctx.ui.notify(out, "info");
-    } catch (error) { ctx.ui.setStatus("pi-evals", undefined); ctx.ui.notify(message(error), "error"); }
+    } catch (error) { ctx.ui.notify(message(error), "error"); }
   } });
   pi.on("session_start", (event, ctx) => {
     if (event.reason !== "reload") return;
