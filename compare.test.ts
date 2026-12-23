@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 import { compareRuns, formatComparison } from "./compare.ts";
 import { withStore } from "./store.ts";
 
@@ -41,6 +42,17 @@ test("compareRuns computes per-success cost and tokens and formatComparison hand
       assert.match(formattedAll, /\nb:\n  pass \+50pp/);
       assert.match(formattedAll, /\nc:\n  pass -50pp/);
     });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("opening the store waits for another process's write lock", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "evals-lock-"));
+  try {
+    const holder = new Worker(`const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(require("node:worker_threads").workerData);
+      db.exec("BEGIN EXCLUSIVE"); require("node:worker_threads").parentPort.postMessage("held"); setTimeout(() => { db.exec("COMMIT"); db.close(); }, 300);`, { eval: true, workerData: join(dir, "evals.sqlite") });
+    await new Promise((resolve) => holder.once("message", resolve));
+    withStore(dir, () => {});
+    await new Promise((resolve) => holder.once("exit", resolve));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

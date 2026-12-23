@@ -22,7 +22,7 @@ function open(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(dir, "evals.sqlite"));
   try {
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
     if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 6) transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
       if (![0, 1, 2, 3, 4, 5, 6].includes(version)) throw new Error("Unknown evals database schema");
