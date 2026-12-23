@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { collectSessionMetrics, computeTrialMetrics } from "./metrics.ts";
 import { withStore } from "./store.ts";
 
-test("store migrates v5 -> v6 in place, preserving runs, trials, scores, facts and sessions idempotently", async () => {
+test("store migrates v5 -> v7 in place, preserving runs, trials, scores, facts and sessions idempotently", async () => {
   const dir = await mkdtemp(join(tmpdir(), "evals-mig-"));
   try {
     const dbPath = join(dir, "evals.sqlite");
@@ -20,6 +20,7 @@ test("store migrates v5 -> v6 in place, preserving runs, trials, scores, facts a
       CREATE TABLE scores (id TEXT PRIMARY KEY, created INTEGER NOT NULL, target TEXT NOT NULL, scorer TEXT NOT NULL, judge TEXT NOT NULL, score REAL NOT NULL, rationale TEXT NOT NULL, findings TEXT NOT NULL, cost REAL NOT NULL);
       INSERT INTO sessions VALUES ('/s.jsonl', 'sid', '/cwd', 1, 10, 10, '[]', NULL);
       INSERT INTO facts (path, key, at, kind, input) VALUES ('/s.jsonl', 'k1', 1, 'usage', 42);
+      INSERT INTO facts (path, key, at, kind, command) VALUES ('/s.jsonl', 'k2', 1, 'command', 'privateword');
       INSERT INTO runs VALUES ('r-old', 'suite', 'done', 1, 2, 1, '{}', NULL);
       INSERT INTO trials VALUES ('t-old', 'r-old', 'task', 'sha', 'solo', 'p', 'm', 1, 'passed', 'stop', 1200, 3, 100, 50, 0, 0, 0.25, 2, 0, '[]', '1 file changed', NULL);
       INSERT INTO scores VALUES ('sc-old', 1, 'trial:t-old', 'q', 'p/j', 9, 'good', '[]', 0.05);
@@ -28,7 +29,7 @@ test("store migrates v5 -> v6 in place, preserving runs, trials, scores, facts a
     legacy.close();
 
     withStore(dir, (db) => {
-      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 6);
+      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       assert.ok(cols.has("mode"));
       assert.ok(cols.has("metrics"));
@@ -37,13 +38,14 @@ test("store migrates v5 -> v6 in place, preserving runs, trials, scores, facts a
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM scores").get()?.n, 1);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n, 1);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts").get()?.n, 1);
+      assert.equal(db.prepare("SELECT size FROM sessions").get()?.size, -1);
       const trial = db.prepare("SELECT id, status, mode, metrics FROM trials WHERE id = 't-old'").get() as any;
       assert.deepEqual({ ...trial }, { id: "t-old", status: "passed", mode: null, metrics: null });
     });
 
-    // Reopening at v6 stays idempotent.
+    // Reopening at v7 stays idempotent.
     withStore(dir, (db) => {
-      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 6);
+      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
       assert.equal(db.prepare("SELECT id FROM trials WHERE id = 't-old'").get()?.id, "t-old");
     });
   } finally { await rm(dir, { recursive: true, force: true }); }

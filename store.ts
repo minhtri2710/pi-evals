@@ -34,9 +34,10 @@ function open(dir: string) {
     if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 7) transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
       if (![0, 1, 2, 3, 4, 5, 6, 7].includes(version)) throw new Error("Unknown evals database schema");
-      // Discard derived facts that may contain old command shapes; runs, trials and scores stay.
-      if (version < 7) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
+      if (version < 5) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
       db.exec(SCHEMA);
+      // Scrub old command shapes immediately, and make the next index pass reread the affected files.
+      db.exec("UPDATE sessions SET size = -1, resume = NULL WHERE path IN (SELECT path FROM facts WHERE kind = 'command'); DELETE FROM facts WHERE kind = 'command';");
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       if (!cols.has("mode")) db.exec("ALTER TABLE trials ADD COLUMN mode TEXT");
       if (!cols.has("metrics")) db.exec("ALTER TABLE trials ADD COLUMN metrics TEXT");
