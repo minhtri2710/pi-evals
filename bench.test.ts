@@ -226,6 +226,15 @@ test("scorers judge each trial; judge spend counts toward the budget and is repo
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("a model error Pi retried with success does not fail the trial", vm, async () => {
+  const s = await setup();
+  try {
+    s.faux.setResponses([writes(), fauxAssistantMessage([], { stopReason: "error", errorMessage: "529 overloaded_error: Overloaded" }), fauxAssistantMessage("done")]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first)], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.deepEqual(outcome.trials.map((trial) => [trial.status, trial.error]), [["passed", undefined]]);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("one benchmark runs at a time in a process", async () => {
   const s = await setup();
   try {

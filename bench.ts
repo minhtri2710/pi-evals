@@ -221,7 +221,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
   const mode = modeOf(config), nonSolo = mode !== "solo";
   let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined, configBudgetHit = false;
   const byModel = new Map<string, { model: Model<Api>; usage: Usage }>();
-  let usage = zeroUsage(), turns = 0, toolCalls = 0, toolErrors = 0, lastStop: string | undefined, diffStat: string | undefined;
+  let usage = zeroUsage(), turns = 0, toolCalls = 0, toolErrors = 0, lastStop: string | undefined, turnError: string | undefined, diffStat: string | undefined;
   let sessionMetrics: SessionMetrics | undefined;
   const checks: Check[] = [];
   let messages: readonly unknown[] = [];
@@ -267,7 +267,8 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
       const onTurn = (stopReason: string, errorMessage?: string) => {
         turns++;
         lastStop = stopReason;
-        if (stopReason === "error" && !stop) error = errorMessage;
+        // Pi retries a failed request, so only an error no later turn followed is the trial's.
+        if (!stop) turnError = stopReason === "error" ? errorMessage : undefined;
         if (turns >= suite.limits.maxTurns && stopReason === "toolUse") halt("turn_limit");
       };
       const onTool = (isError: boolean) => { toolCalls++; if (isError) toolErrors++; };
@@ -316,6 +317,7 @@ async function runTrial(deps: BenchDeps, runId: string, suite: Suite, scorers: S
         signal.removeEventListener("abort", onAbort);
         for (const item of byModel.values()) if (item.usage.totalTokens || item.usage.cost.total) deps.report?.(item.model.provider, item.model.id, item.usage);
       }
+      error ??= turnError;
       if (stop !== "cancelled") {
         if (task.checks.length) {
           const checkBox = new Sandbox(ws, { network: task.network });
