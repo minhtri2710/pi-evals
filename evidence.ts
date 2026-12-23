@@ -51,11 +51,22 @@ const PROGRAM = /^[a-z][a-z0-9._+-]{0,39}$/, WORD = /^[a-z][a-z0-9-]{0,29}$/;
 export function commandShapes(command: unknown): string[] {
   if (typeof command !== "string" || command.length > 200_000) return [];
   let text = "", end: string | undefined;
+  let simplePrefix = true;
   for (const line of command.split("\n")) {
-    if (end !== undefined) { if (line.replace(/^\t+/, "") === end) end = undefined; continue; }
+    if (end !== undefined) { if (line === end) end = undefined; continue; }
+    if (line.includes("<<")) {
+      // Resume only after an exact delimiter on a simple, self-contained command. For constructs we cannot
+      // classify (including multiple redirections), no part of this script is safe to mine for names.
+      const simple = simplePrefix && /^([a-z][a-z0-9./ _>-]*)<<[ \t]*'([A-Za-z_][A-Za-z0-9_-]*)'[ \t]*$/.exec(line);
+      if (!simple) return [];
+      text += simple[1] + "\n";
+      end = simple[2];
+      continue;
+    }
     text += line + "\n";
-    end = /(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/.exec(line)?.[2];
+    if (/['"`\\(){}]/.test(line)) simplePrefix = false;
   }
+  if (end !== undefined) return [];
   let skeleton = "", i = 0;
   const close = (open: string, shut: string) => { let depth = 0; do { if (text[i] === open) depth++; else if (text[i] === shut) depth--; else if (text[i] === "\\") i++; i++; } while (depth > 0 && i < text.length); };
   while (i < text.length) {

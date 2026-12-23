@@ -181,3 +181,10 @@ test("bash command shapes from direct and Code Mode calls, and tools offered but
     });
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
+
+test("command reports never surface heredoc bodies or here-string arguments", () => {
+  for (const [op, end] of [["<<'END-DATA'", "END-DATA"], ["<<E\\OF", "EOF"], ["<<-EOF", "\tEOF"], ["<<EOF <<ALT", "EOF\nprivateword\nALT"], ["<<'END-DATA'", ""], ["<<<'input'", ""]]) {
+    const script = op.startsWith("<<<") ? "cat " + op + "; echo ok" : "cat " + op + "\nprivateword\n" + end;
+    assert.ok(!commandShapes(script).some((shape) => shape.includes("privateword") || shape.includes("input")), op);
+  }
+});

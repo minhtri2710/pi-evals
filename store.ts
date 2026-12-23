@@ -31,16 +31,16 @@ function open(dir: string) {
   const db = new DatabaseSync(join(dir, "evals.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 6) transaction(db, () => {
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 7) transaction(db, () => {
       const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
-      if (![0, 1, 2, 3, 4, 5, 6].includes(version)) throw new Error("Unknown evals database schema");
-      // Only the disposable JSONL index changes before v5; runs, trials and scores are preserved in place.
-      if (version < 5) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
+      if (![0, 1, 2, 3, 4, 5, 6, 7].includes(version)) throw new Error("Unknown evals database schema");
+      // Discard derived facts that may contain old command shapes; runs, trials and scores stay.
+      if (version < 7) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
       db.exec(SCHEMA);
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       if (!cols.has("mode")) db.exec("ALTER TABLE trials ADD COLUMN mode TEXT");
       if (!cols.has("metrics")) db.exec("ALTER TABLE trials ADD COLUMN metrics TEXT");
-      db.exec("PRAGMA user_version=6");
+      db.exec("PRAGMA user_version=7");
     });
     return db;
   } catch (error) { db.close(); throw error; }
