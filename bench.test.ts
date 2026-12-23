@@ -103,12 +103,16 @@ test("each request's output is capped to what the budget has left, and one the b
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
-test("a judge request the budget cannot cover is not sent", vm, async () => {
+test("a judge request the budget cannot cover is not sent and stops later trials", async (t) => {
+  const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
+  t.mock.method(Sandbox.prototype, "run", async () => ({ code: 0, output: "", timedOut: false }));
   const s = await setup(0.01);
   try {
     s.faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage('{"score": 8, "rationale": "ok", "findings": []}')]);
     const scorer: Scorer = { name: "q", description: "d", rubric: "r".repeat(20_000), judge: "faux/metered" };
-    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first)], { configs: [{ name: "a", model: "faux/a", thinking: "off" }], limits: { ...limits, maxCostUsd: 0.5 } }), [scorer]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], { limits: { ...limits, maxCostUsd: 0.5 } }), [scorer]);
+    assert.equal(outcome.status, "budget");
+    assert.deepEqual(outcome.trials.map((trial) => trial.status), ["done"]);
     assert.equal(s.faux.state.callCount, 1, "only the trial's request was sent");
     assert.equal(Number(outcome.spentUsd.toFixed(2)), 0.01);
   } finally { await rm(s.root, { recursive: true, force: true }); }

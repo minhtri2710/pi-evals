@@ -248,7 +248,7 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
       trials.push(outcome.trial);
       progress(`${item.task.name} · ${item.config.name} · rep ${item.rep}: ${outcome.trial.status} · $${outcome.trial.costUsd.toFixed(4)}`);
       if (outcome.trial.status === "cancelled") { status = "cancelled"; break; }
-      if (outcome.trial.status === "budget" && !outcome.configBudgetHit) { status = "budget"; break; }
+      if (outcome.judgeBudget || (outcome.trial.status === "budget" && !outcome.configBudgetHit)) { status = "budget"; runError = outcome.judgeBudget; break; }
     }
   } catch (error) {
     status = signal.aborted ? "cancelled" : "failed";
@@ -273,7 +273,7 @@ async function runTrial(
   signal: AbortSignal,
   spent: () => number,
   spend: (cost: number) => void
-): Promise<{ trial: Trial; configBudgetHit: boolean }> {
+): Promise<{ trial: Trial; configBudgetHit: boolean; judgeBudget?: string }> {
   const id = `${runId}-${crypto.randomUUID().slice(0, 8)}`;
   const started = Date.now();
   const model = runtimeModel(deps.runtime, config.model)!;
@@ -431,30 +431,37 @@ async function runTrial(
     " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null,
       trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null, mode, JSON.stringify(trialMetrics)));
-  if (messages.length && !signal.aborted && trial.status !== "budget") await scoreTrial(deps, suite, scorers, trial, messages, signal, spent, spend);
-  return { trial, configBudgetHit };
+  const judgeBudget = messages.length && !signal.aborted && trial.status !== "budget"
+    ? await scoreTrial(deps, suite, scorers, trial, messages, signal, spent, spend) : undefined;
+  return { trial, configBudgetHit, judgeBudget };
 }
+
+class JudgeBudgetRefused extends Error {}
 
 async function scoreTrial(deps: BenchDeps, suite: Suite, scorers: Scorer[], trial: Trial, messages: readonly unknown[], signal: AbortSignal, spent: () => number, spend: (cost: number) => void) {
   const checks = trial.checks.length ? `\n\nCHECKS RUN AFTER THE AGENT (by the harness, trusted):\n${trial.checks.map((check) => `${check.command} -> exit ${check.code}${check.timedOut ? " (timed out)" : ""}`).join("\n")}` : "";
   const transcript = digest(messages) + checks;
   const complete: Complete = async (model, context, abort) => {
     const cap = await outputCapProblem(deps.runtime, model, { signal: abort });
-    if (cap) throw new Error(cap);
+    if (cap) throw new JudgeBudgetRefused(cap);
     const capped = capRequest(model, context, { signal: abort }, suite.limits.maxCostUsd - spent());
-    if ("refused" in capped) throw new Error(capped.refused);
+    if ("refused" in capped) throw new JudgeBudgetRefused(capped.refused);
     const answer = await deps.runtime.complete(model, context, capped.options);
     spend(Number(answer.usage?.cost?.total) || 0);
     if (answer.usage) deps.report?.(model.provider, model.id, answer.usage);
     return answer;
   };
   for (const scorer of scorers) {
-    if (signal.aborted || spent() >= suite.limits.maxCostUsd) return;
+    if (signal.aborted) return;
+    if (spent() >= suite.limits.maxCostUsd) return "benchmark budget exhausted";
     const model = runtimeModel(deps.runtime, (suite.judge ?? scorer.judge)!)!;
     try {
       const verdict = await judge(complete, model, scorer, transcript, signal);
       saveScore(deps.dataDir, `trial:${trial.id}`, scorer.name, modelKey(model), verdict);
-    } catch (error) { deps.onProgress?.(`scorer ${scorer.name} on ${trial.id} failed: ${message(error)}`); }
+    } catch (error) {
+      if (error instanceof JudgeBudgetRefused) return error.message;
+      deps.onProgress?.(`scorer ${scorer.name} on ${trial.id} failed: ${message(error)}`); }
+    if (spent() >= suite.limits.maxCostUsd) return "benchmark budget exhausted";
   }
 }
 
