@@ -1,9 +1,9 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
-import { getPackageDir, type ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, getPackageDir, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { refusal } from "@minhtri2710/pi-durable-shared/budget";
 import { Sandbox, type Workspace } from "@minhtri2710/pi-durable-shared/sandbox";
 import type { Thinking } from "./definitions.ts";
@@ -31,11 +31,18 @@ export function packageMount(path: string, at: string): { mounts: Record<string,
   const real = realpathSync(path), start = statSync(real).isDirectory() ? real : dirname(real);
   let root = start;
   while (!existsSync(join(root, "package.json")) && dirname(root) !== root) root = dirname(root);
-  if (dirname(root) === root) root = start;
+  if (!existsSync(join(root, "package.json"))) throw new Error(`${path} is in no package of its own`);
   const parts = root.split(sep), modules = parts.indexOf("node_modules");
   const dir = modules < 0 ? root : parts.slice(0, modules + 1).join(sep), guest = modules < 0 ? at : `${at}/node_modules`;
-  const home = realpathSync(homedir());
-  if (home === dir || home.startsWith(dir.endsWith(sep) ? dir : dir + sep)) throw new Error(`${path} is in no package of its own: the sandbox would see ${dir}`);
+  const contains = (parent: string, child: string) => {
+    const rel = relative(parent, child);
+    return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep);
+  };
+  const protectedDirs = [homedir(), getAgentDir(), join(homedir(), ".pi", "agent")];
+  for (const path of protectedDirs) {
+    const protectedDir = existsSync(path) ? realpathSync(path) : resolve(path);
+    if (contains(dir, protectedDir)) throw new Error(`${path} is in no package of its own: the sandbox would see ${dir}`);
+  }
   const inside = relative(dir, real).split(sep).join("/");
   return { mounts: { [guest]: dir }, path: inside ? `${guest}/${inside}` : guest };
 }

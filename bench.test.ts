@@ -523,3 +523,28 @@ test("preflight reports a clear error when auto-discovered extension is missing 
     await rm(s.root, { recursive: true, force: true });
   }
 });
+
+test("guest mounts require a package and exclude the Pi agent config directory", async (t) => {
+  const { packageMount } = await import("./guest-session.ts");
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(await mkdtemp(join(tmpdir(), "evals-mount-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const agent = join(root, "agent");
+  await mkdir(agent);
+  const entry = join(agent, "swarm.ts");
+  await writeFile(entry, "export default () => {};");
+  await writeFile(join(agent, "auth.json"), "{}");
+  assert.throws(() => packageMount(entry, "/extension"), /no package of its own/);
+  const env = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => { if (env === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = env; });
+  await writeFile(join(agent, "package.json"), "{}");
+  assert.throws(() => packageMount(entry, "/extension"), /sandbox would see/);
+  for (const base of ["node_modules", "git"]) {
+    const pkg = join(agent, base, "extension");
+    await mkdir(pkg, { recursive: true });
+    await writeFile(join(pkg, "package.json"), '{"name":"extension"}');
+    await writeFile(join(pkg, "index.ts"), "export default () => {};");
+    assert.deepEqual(Object.values(packageMount(join(pkg, "index.ts"), "/extension").mounts), [base === "git" ? pkg : join(agent, base)]);
+  }
+});
