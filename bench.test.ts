@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from "node:fs/promises";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { type AssistantMessage, calculateCost, createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { activeRuns, cancelRun, preflight, resolveExtensions, runBenchmark } from "./bench.ts";
+import { activeRuns, cancelRun, preflight, reapRuns, resolveExtensions, runBenchmark } from "./bench.ts";
 import { compareRuns, formatComparison } from "./compare.ts";
 import type { Scorer, Suite, Task } from "./definitions.ts";
 import { withStore } from "./store.ts";
@@ -253,6 +253,16 @@ test("a judge answer that is no verdict still counts toward the budget and is re
     assert.equal(Number(outcome.spentUsd.toFixed(2)), 0.02);
     assert.deepEqual(s.reported.map((item) => item.model), ["faux/a", "faux/judge"]);
   } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
+test("a running row whose pid now belongs to a later process is interrupted; one of a live process stays", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "evals-reap-")), other = spawn("sleep", ["30"]);
+  try {
+    // Pid 1 stands for a process started at boot, whose start macOS's ps gives as 1970.
+    withStore(dir, (db) => { for (const [id, created, pid] of [["before boot", 1, 1], ["old", Date.now() - 120_000, other.pid!], ["live", Date.now(), other.pid!]] as const) db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES (?, 's', 'running', ?, ?, '{}')").run(id, created, pid); });
+    reapRuns(dir);
+    assert.deepEqual(withStore(dir, (db) => db.prepare("SELECT id, status FROM runs ORDER BY created").all().map((row) => [row.id, row.status])), [["before boot", "interrupted"], ["old", "interrupted"], ["live", "running"]]);
+  } finally { other.kill(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("one benchmark runs at a time in a process", async () => {

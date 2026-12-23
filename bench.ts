@@ -1,6 +1,7 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Api, Model, Usage } from "@earendil-works/pi-ai";
@@ -162,12 +163,23 @@ export async function preflight(runtime: ModelRuntime, suite: Suite, scorers: Sc
   if (problems.length) throw new Error(`The suite cannot run:\n- ${problems.join("\n- ")}`);
 }
 
+/**
+ * Whether the process that stored a run at `created` still runs. A pid is reused, so a process that started after the run
+ * is another one; the minute allows for clock corrections. Where ps cannot say, only a restart since tells.
+ */
+function processAlive(pid: number, created: number) {
+  try { process.kill(pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") return false; }
+  const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C", TZ: "UTC0" } });
+  // Nothing runs from before the last boot; macOS dates what started during it to 1970.
+  const started = Math.max(Date.parse(`${ps.stdout?.trim()} UTC`) || 0, Date.now() - uptime() * 1000);
+  return started <= created + 60_000;
+}
+
 /** Marks runs of other processes that are gone, and runs of this process no longer active, as interrupted. */
 export function reapRuns(dataDir: string) {
   withStore(dataDir, (db) => {
-    for (const row of db.prepare("SELECT id, pid FROM runs WHERE status = 'running'").all() as { id: string; pid: number }[]) {
-      let alive = row.pid === process.pid ? active.has(row.id) : true;
-      if (row.pid !== process.pid) try { process.kill(row.pid, 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code === "EPERM"; }
+    for (const row of db.prepare("SELECT id, pid, created FROM runs WHERE status = 'running'").all() as { id: string; pid: number; created: number }[]) {
+      const alive = row.pid === process.pid ? active.has(row.id) : processAlive(row.pid, row.created);
       if (!alive) db.prepare("UPDATE runs SET status = 'interrupted', ended = ?, error = 'the process running it ended' WHERE id = ?").run(Date.now(), row.id);
     }
   });
