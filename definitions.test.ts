@@ -81,6 +81,7 @@ test("the judge's digest keeps text and tool calls, drops system prompts and thi
   const text = digest(messages);
   assert.match(text, /USER: do it[\s\S]*ASSISTANT: ok[\s\S]*CALL bash\(\{"command":"ls"\}\)[\s\S]*RESULT bash \[error\]: boom/);
   assert.doesNotMatch(text, /SYSTEM SECRET|THOUGHT/);
+  assert.equal(digest([{ role: "compactionSummary", summary: "read a.ts" }, { role: "branchSummary", summary: "tried b" }]), "SUMMARY OF EARLIER MESSAGES: read a.ts\nSUMMARY OF EARLIER MESSAGES: tried b");
   const odd = { toString: 0, valueOf: 0 };
   assert.match(digest([{ role: "assistant", content: [{ type: "text", text: odd }, { type: "toolCall", name: odd }], stopReason: "error", errorMessage: odd }, { role: "toolResult", toolName: odd, content: [] }]), /ASSISTANT STOPPED: error/, "a value that is not text does not throw");
   const long = digest([{ role: "user", content: "FIRST" }, ...Array.from({ length: 200 }, () => ({ role: "user", content: "x".repeat(1000) })), { role: "user", content: "LAST" }]);

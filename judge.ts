@@ -12,17 +12,18 @@ const plain = (value: unknown) => typeof value === "string" ? value : JSON.strin
 const textOf = (content: unknown) => typeof content === "string" ? content : Array.isArray(content) ? content.flatMap((part: { type?: unknown; text?: unknown } | null) => part?.type === "text" ? [plain(part.text)] : part?.type === "image" ? ["[image]"] : []).join("\n") : "";
 
 /**
- * The transcript a judge reads: user and assistant text, tool calls with clipped arguments and clipped results. System
+ * The transcript a judge reads: user and assistant text, the summaries that stand for compacted or left messages, tool calls with clipped arguments and clipped results. System
  * prompts and thinking are left out. Over the size limit the start and the end are kept.
  */
 /** A message as the digest reads it, from a live session or a session file; every role of Pi's messages is accepted. */
-type DigestMessage = { role?: unknown; content?: unknown; toolName?: unknown; isError?: unknown; stopReason?: unknown; errorMessage?: unknown } | null | undefined;
+type DigestMessage = { role?: unknown; content?: unknown; toolName?: unknown; isError?: unknown; summary?: unknown; stopReason?: unknown; errorMessage?: unknown } | null | undefined;
 type DigestPart = { type?: unknown; name?: unknown; arguments?: unknown } | null;
 
 export function digest(messages: readonly unknown[]): string {
   const lines: string[] = [];
   for (const message of messages as readonly DigestMessage[]) {
     if (message?.role === "user") lines.push(`USER: ${clip(textOf(message.content), 8000)}`);
+    else if (message?.role === "compactionSummary" || message?.role === "branchSummary") lines.push(`SUMMARY OF EARLIER MESSAGES: ${clip(plain(message.summary), 8000)}`);
     else if (message?.role === "assistant") {
       const text = textOf(message.content);
       if (text.trim()) lines.push(`ASSISTANT: ${clip(text, 8000)}`);
