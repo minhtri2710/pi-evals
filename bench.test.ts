@@ -118,6 +118,30 @@ test("a judge request the budget cannot cover is not sent and stops later trials
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("solo bash removes spilled output", async (t) => {
+  const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
+  t.mock.method(Sandbox.prototype, "run", async (_cmd: string, options: any) => {
+    if (_cmd === "large") options.onData?.(Buffer.alloc(100_000, 65));
+    return { code: 0, output: "", timedOut: false };
+  });
+  const s = await setup();
+  let spill: string | undefined;
+  try {
+    s.faux.setResponses([fauxAssistantMessage([fauxToolCall("bash", { command: "large" })], { stopReason: "toolUse" }), (context: any) => {
+      spill = /Full output: (.+)]$/.exec(context.messages.at(-1).content[0].text)?.[1];
+      return fauxAssistantMessage("done");
+    }]);
+    const result = await runBenchmark(s.deps, suite([task(s.repo, s.first, { tools: ["bash"], checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.equal(result.status, "done", result.error);
+    assert.equal(result.trials[0]?.status, "done", result.trials[0]?.error);
+    assert.ok(spill, "the tool reports its spill path");
+    assert.equal(existsSync(spill), false);
+  } finally {
+    if (spill) await rm(spill, { force: true });
+    await rm(s.root, { recursive: true, force: true });
+  }
+});
+
 test("the last judge can spend the remaining budget without stopping any work", async (t) => {
   const { Sandbox } = await import("@minhtri2710/pi-durable-shared/sandbox");
   t.mock.method(Sandbox.prototype, "run", async () => ({ code: 0, output: "", timedOut: false }));

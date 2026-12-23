@@ -286,6 +286,7 @@ async function runTrial(
   let sessionMetrics: SessionMetrics | undefined;
   const checks: Check[] = [];
   let messages: readonly unknown[] = [];
+  const spills = new Set<string>();
   const limitMs = suite.limits.trialMinutes * 60_000, checkMs = suite.limits.checkMinutes * 60_000;
   try {
     const ws = await cloneWorkspace(task.repo, task.commit, workspace, signal);
@@ -375,7 +376,21 @@ async function runTrial(
               modelRuntime,
               resourceLoader: emptyLoader(createExtensionRuntime),
               tools: task.tools,
-              customTools: task.tools.map((name) => confinedTool(TOOL_BUILDERS, name, agentBox)),
+              customTools: task.tools.map((name) => confinedTool(name === "bash" ? {
+                ...TOOL_BUILDERS,
+                createBashToolDefinition(cwd, options) {
+                  const tool = createBashToolDefinition(cwd, options);
+                  return { ...tool, async execute(id, params, signal, onUpdate, ctx) {
+                    const result = await tool.execute(id, params, signal, (update) => {
+                      // Pi reports its own spill in updates even when the command later throws.
+                      if (update.details?.fullOutputPath) spills.add(update.details.fullOutputPath);
+                      onUpdate?.(update);
+                    }, ctx);
+                    if (result.details?.fullOutputPath) spills.add(result.details.fullOutputPath);
+                    return result;
+                  } };
+                },
+              } : TOOL_BUILDERS, name, agentBox)),
               sessionManager: SessionManager.inMemory(clone),
               settingsManager
             });
@@ -421,7 +436,10 @@ async function runTrial(
     status = signal.aborted ? "cancelled" : "error";
     error ??= message(cause);
   } finally {
-    await Promise.allSettled([rm(workspace, { recursive: true, force: true }), rm(agentDir, { recursive: true, force: true })]);
+    await Promise.allSettled([
+      ...[...spills].map((path) => rm(path, { force: true })),
+      rm(workspace, { recursive: true, force: true }), rm(agentDir, { recursive: true, force: true }),
+    ]);
   }
   const durationMs = Date.now() - started;
   const trialMetrics = computeTrialMetrics({ status: status!, durationMs, lastStop, error, session: sessionMetrics });
