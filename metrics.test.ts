@@ -136,13 +136,21 @@ test("collectSessionMetrics parses deduplicated JSONL usage and durable swarm/te
 
     const twDb = new DatabaseSync(join(dir, "pi-teamwork-0123456789abcdef01234567.sqlite"));
     twDb.exec(`
+      CREATE TABLE entries (id INTEGER PRIMARY KEY, conversation_id INTEGER, record TEXT NOT NULL);
       CREATE TABLE documents (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, retired_at INTEGER);
       CREATE TABLE document_revisions (document_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, version INTEGER NOT NULL, content TEXT NOT NULL);
     `);
     twDb.prepare("INSERT INTO documents VALUES (1, 'teamwork.gates.rounds', NULL)").run();
-    twDb.prepare("INSERT INTO document_revisions VALUES (1, 1, 'base', 1, ?)").run(JSON.stringify({ rounds: 2 }));
+    twDb.prepare("INSERT INTO document_revisions VALUES (1, 1, 'base', 1, ?)").run(JSON.stringify({ rounds: 0 }));
     twDb.prepare("INSERT INTO documents VALUES (2, 'teamwork.gates.fixes', NULL)").run();
-    twDb.prepare("INSERT INTO document_revisions VALUES (2, 1, 'base', 1, ?)").run(JSON.stringify({ fixes: 1 }));
+    twDb.prepare("INSERT INTO document_revisions VALUES (2, 1, 'base', 1, ?)").run(JSON.stringify({ fixes: 0 }));
+    const entry = twDb.prepare("INSERT INTO entries VALUES (?, 1, ?)");
+    for (const [i, content] of [
+      "[teamwork gate] A reviewer asked for changes (round 1 of 2):\nplease fix",
+      "[teamwork gate] A reviewer asked for changes (round 2 of 2):\ntry again",
+      "[teamwork gate] `npm test` failed after your changes (exit 1, fix 1 of 2). Fix the cause, then answer again.",
+    ].entries()) entry.run(i + 1, JSON.stringify({ kind: "pi.user", conversationId: 1, model: [{ role: "user", content }] }));
+    entry.run(4, JSON.stringify({ kind: "teamwork.gate.note", conversationId: 1, data: { text: "TESTS FAILING: the answer stands" } }));
     twDb.close();
 
     const collected = await collectSessionMetrics(dir);

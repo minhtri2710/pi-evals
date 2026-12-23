@@ -154,15 +154,11 @@ function analyzeTeamworkDoc(doc: Record<string, unknown>) {
   const workflows = Array.isArray(doc.workflows) ? doc.workflows.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
   let duplicateWork = 0;
   let usefulHandoffs = 0;
-  let gateNotes = 0;
   const timestamps: number[] = [];
 
   for (const wf of workflows) {
     const tasks = Array.isArray(wf.tasks) ? wf.tasks.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
     duplicateWork += countOwnsOverlaps(tasks.map((t) => Array.isArray(t.owns) ? t.owns.filter((p): p is string => typeof p === "string") : []));
-    for (const task of tasks) {
-      if (typeof task.gateNote === "string" && task.gateNote.trim()) gateNotes++;
-    }
     const msgs = Array.isArray(wf.messages) ? wf.messages.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
     for (let i = 0; i < msgs.length; i++) {
       const msg = msgs[i]!;
@@ -189,7 +185,7 @@ function analyzeTeamworkDoc(doc: Record<string, unknown>) {
     }
   }
 
-  return { duplicateWork, usefulHandoffs, gateNotes, idleMs };
+  return { duplicateWork, usefulHandoffs, idleMs };
 }
 
 type DurableBlock = { type?: unknown; id?: unknown; name?: unknown; arguments?: unknown } | null;
@@ -201,7 +197,8 @@ type DurableEntry = {
 /** A session file line as read here: only `usage` entries are kept. */
 type UsageLine = { type?: unknown; id?: unknown; timestamp?: unknown; usage?: { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown; totalTokens?: unknown; cost?: { total?: unknown } } };
 
-function countDuplicateFailingCalls(records: Iterable<string>): number {
+function analyzeEntries(records: Iterable<string>) {
+  let repairs = 0;
   const openCalls = new Map<string, string>();
   const failingCounts = new Map<string, number>();
   for (const record of records) {
@@ -210,6 +207,8 @@ function countDuplicateFailingCalls(records: Iterable<string>): number {
     const message = entry?.model?.[0];
     if (!entry || !message || typeof message !== "object") continue;
     const conv = String(entry.conversationId ?? "");
+    // A gate continuation is durably recorded by Pi only when the worker is actually sent back to repair.
+    if (entry.kind === "pi.user" && typeof message.content === "string" && /^\[teamwork gate\] (?:A reviewer asked for changes \(round \d+ of \d+\):|`[^`\n]+` failed after your changes \([^\n]*, fix \d+ of \d+\)\. Fix the cause, then answer again\.)/.test(message.content)) repairs++;
     if (entry.kind === "pi.assistant" && Array.isArray(message.content)) {
       for (const block of message.content as DurableBlock[]) {
         if (block?.type === "toolCall" && typeof block.id === "string" && typeof block.name === "string") {
@@ -228,7 +227,7 @@ function countDuplicateFailingCalls(records: Iterable<string>): number {
   }
   let duplicates = 0;
   for (const count of failingCounts.values()) if (count > 1) duplicates += count - 1;
-  return duplicates;
+  return { duplicates, repairs };
 }
 
 async function listFiles(root: string): Promise<{ jsonl: string[]; sqlite: string[] }> {
@@ -286,8 +285,6 @@ export async function collectSessionMetrics(sessionDir: string): Promise<Session
   let fixRounds = 0;
   let usefulHandoffs = 0;
   let duplicateWork = 0;
-  let gateDocRounds = 0;
-  let gateNotes = 0;
   let swarmIdleMs: number | undefined;
   let teamworkIdleMs: number | undefined;
   let dupFailingCalls = 0;
@@ -309,28 +306,21 @@ export async function collectSessionMetrics(sessionDir: string): Promise<Session
           const res = analyzeTeamworkDoc(doc);
           usefulHandoffs += res.usefulHandoffs;
           duplicateWork += res.duplicateWork;
-          gateNotes += res.gateNotes;
           if (res.idleMs !== undefined) teamworkIdleMs = (teamworkIdleMs ?? 0) + res.idleMs;
-        }
-        for (const doc of db.documents("teamwork.gates.rounds")) {
-          sawBoard = true;
-          gateDocRounds += num(doc.rounds);
-        }
-        for (const doc of db.documents("teamwork.gates.fixes")) {
-          sawBoard = true;
-          gateDocRounds += num(doc.fixes);
         }
         const records = db.entries();
         if (records) {
           sawEntries = true;
-          dupFailingCalls += countDuplicateFailingCalls(records);
+          const { duplicates, repairs } = analyzeEntries(records);
+          dupFailingCalls += duplicates;
+          fixRounds += repairs;
         }
       });
     } catch { /* ignore missing or corrupt SQLite file */ }
   }
 
   const out: SessionMetrics = { workerTokens, workerCostUsd, workerInput, workerOutput, workerCacheRead, workerCacheWrite };
-  if (sawBoard || gateDocRounds > 0) out.fixRounds = fixRounds + (gateDocRounds > 0 ? gateDocRounds : gateNotes);
+  if (sawBoard || fixRounds > 0) out.fixRounds = fixRounds;
   if (sawBoard) out.usefulHandoffs = usefulHandoffs;
   if (sawBoard || sawEntries) out.duplicateWork = duplicateWork + dupFailingCalls;
   const idleMs = swarmIdleMs ?? teamworkIdleMs;
