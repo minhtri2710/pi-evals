@@ -199,8 +199,11 @@ export default function (pi: ExtensionAPI) {
     const lines: string[] = [];
     for (const { scorer, model } of judges) {
       signal?.throwIfAborted();
-      const verdict = await judge((m, context, abort) => ctx.modelRegistry.complete(m, context, { signal: abort }), model, scorer, transcript, signal);
-      if (verdict.message.usage) spend("eval-judge", ctx)(model.provider, model.id, verdict.message.usage);
+      const verdict = await judge(async (m, context, abort) => {
+        const answer = await ctx.modelRegistry.complete(m, context, { signal: abort });
+        if (answer.usage) spend("eval-judge", ctx)(m.provider, m.id, answer.usage);
+        return answer;
+      }, model, scorer, transcript, signal);
       saveScore(evalsDir(), target, scorer.name, `${model.provider}/${model.id}`, verdict);
       lines.push(`${scorer.name}: ${verdict.score}/10 · ${verdict.rationale}${verdict.findings.map((item) => `\n  - ${item}`).join("")}`);
     }

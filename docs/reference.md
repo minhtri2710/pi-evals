@@ -98,7 +98,7 @@ So one request can overshoot by about its own input share beyond the estimate. F
 
 Requests of teamwork and swarm workers count too, each before it is sent. While requests run side by side, the most each may cost is set aside, and one that no longer fits waits until another has finished. When a trial ends its workers are stopped.
 
-Judge requests are capped the same way, against the same remaining budget.
+Judge requests are capped the same way, against the same remaining budget, and count toward it even when the answer is not a usable score.
 
 ## Tool report without Pi
 

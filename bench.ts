@@ -365,15 +365,16 @@ async function scoreTrial(deps: BenchDeps, suite: Suite, scorers: Scorer[], tria
   const complete: Complete = async (model, context, abort) => {
     const capped = capRequest(model, context, { signal: abort }, suite.limits.maxCostUsd - spent());
     if ("refused" in capped) throw new Error(capped.refused);
-    return await deps.runtime.complete(model, context, capped.options);
+    const answer = await deps.runtime.complete(model, context, capped.options);
+    spend(Number(answer.usage?.cost?.total) || 0);
+    if (answer.usage) deps.report?.(model.provider, model.id, answer.usage);
+    return answer;
   };
   for (const scorer of scorers) {
     if (signal.aborted || spent() >= suite.limits.maxCostUsd) return;
     const model = runtimeModel(deps.runtime, (suite.judge ?? scorer.judge)!)!;
     try {
       const verdict = await judge(complete, model, scorer, transcript, signal);
-      spend(verdict.cost);
-      if (verdict.message.usage) deps.report?.(model.provider, model.id, verdict.message.usage);
       saveScore(deps.dataDir, `trial:${trial.id}`, scorer.name, modelKey(model), verdict);
     } catch (error) { deps.onProgress?.(`scorer ${scorer.name} on ${trial.id} failed: ${message(error)}`); }
   }

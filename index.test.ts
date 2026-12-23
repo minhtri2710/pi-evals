@@ -99,6 +99,9 @@ test("eval_score asks first, records the verdict and its usage; without a UI it 
     assert.match(result.content[0].text, /correctness: 6\/10 · claimed, not verified\n {2}- no test run/);
     assert.equal(e.confirms.length, 1);
     assert.deepEqual(e.usage.map((record) => [record.kind, record.provider, record.model]), [["eval-judge", "faux", "m"]]);
+    e.faux.setResponses([fauxAssistantMessage("I would say seven.")]);
+    await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["correctness"] }, undefined, undefined, e.ctx), /JSON object/);
+    assert.equal(e.usage.length, 2, "an answer that is no verdict was still paid for");
     const read = await e.tools.eval_read.execute("t", { view: "scores", id: "session:current" }, undefined, undefined, e.ctx);
     assert.match(read.content[0].text, /session:current · correctness 6\/10 by faux\/m/);
     await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["nope"] }, undefined, undefined, e.ctx), /no scorer nope/);

@@ -244,6 +244,17 @@ test("a progress listener that throws does not end the run", vm, async () => {
   } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("a judge answer that is no verdict still counts toward the budget and is reported", vm, async () => {
+  const s = await setup(0.01);
+  try {
+    s.faux.setResponses([fauxAssistantMessage("done"), fauxAssistantMessage("I would say seven.")]);
+    const scorer: Scorer = { name: "q", description: "d", rubric: "r", judge: "faux/judge" };
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), [scorer]);
+    assert.equal(Number(outcome.spentUsd.toFixed(2)), 0.02);
+    assert.deepEqual(s.reported.map((item) => item.model), ["faux/a", "faux/judge"]);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("one benchmark runs at a time in a process", async () => {
   const s = await setup();
   try {

@@ -1,8 +1,9 @@
 import type { Api, AssistantMessage, Context, Model } from "@earendil-works/pi-ai";
 import type { Scorer } from "./definitions.ts";
 
+/** Makes the judge's request and counts its usage, which is spent whether or not the answer is a usable verdict. */
 export type Complete = (model: Model<Api>, context: Context, signal?: AbortSignal) => Promise<AssistantMessage>;
-export type Verdict = { score: number; rationale: string; findings: string[]; cost: number; message: AssistantMessage };
+export type Verdict = { score: number; rationale: string; findings: string[]; cost: number };
 
 const MAX_DIGEST = 80_000, HEAD = 20_000;
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}… [${text.length - max} more characters]` : text;
@@ -50,5 +51,5 @@ export async function judge(complete: Complete, model: Model<Api>, scorer: Score
   const prompt = `<rubric name="${scorer.name}">\n${scorer.rubric}\n</rubric>\n\n<transcript>\n${transcript}\n</transcript>\n\nScore the transcript against the rubric.`;
   const message = await complete(model, { systemPrompt: SYSTEM, messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, signal);
   if (message.stopReason === "error" || message.stopReason === "aborted") throw new Error(`the judge stopped: ${message.errorMessage ?? message.stopReason}`);
-  return { ...parseVerdict(textOf(message.content)), cost: Number(message.usage?.cost?.total) || 0, message };
+  return { ...parseVerdict(textOf(message.content)), cost: Number(message.usage?.cost?.total) || 0 };
 }
