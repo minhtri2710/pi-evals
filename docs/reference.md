@@ -61,6 +61,10 @@ Task fields: `repo`, `commit`, `prompt`, `setup`, `checks`, `tools`, `network`.
 
 Not graded: tasks without checks, and trials that ended in an error or a failed setup. `errors` counts those two and every trial a time or turn limit stopped. Trials stopped by the budget or a cancel are left out of every number.
 
+## Damaged worker files
+
+The statistics also read the database files that teamwork, swarm and similar workers leave beside a session. One that is damaged is left out, so its workers' tool calls are missing from the numbers; everything else is counted.
+
 ## Model fallbacks
 
 The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidden `pi-model-fallback` notes pi-utils leaves when a model fails and the work moves to another model of its level: per failed model with where the work continued (or "none left"), per switcher (main session, teamwork, swarm, workflow, orchestrator) and the busiest UTC hours. These notes are not usage and do not change the totals.

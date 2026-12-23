@@ -103,6 +103,19 @@ test("observeTools refreshes the getAllTools cache on a miss", () => {
   ]);
 });
 
+test("a damaged worker store is left out; its session and the others are indexed", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "eval-damaged-")), root = join(dir, "logs");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(root);
+  await writeFile(join(root, "a.jsonl"), lines(header, { type: "usage", timestamp, id: "u", kind: "executor", usage: { input: 42 } }));
+  await writeFile(join(root, "b.jsonl"), lines({ ...header, id: "other" }, { type: "usage", timestamp, id: "v", kind: "executor", usage: { input: 8 } }));
+  await writeFile(join(root, "pi-swarm-" + createHash("sha256").update(header.id).digest("hex").slice(0, 24) + ".sqlite"), "damaged".repeat(500));
+  await withStoreAsync(dir, async db => {
+    assert.equal((await indexSessions(db, root)).indexed, 2);
+    assert.equal(summary(db, {}).totals.input, 50);
+  });
+});
+
 test("rebuild only the derived index, and include matching durable worker stores without billing twice", async t => {
   const dir = await mkdtemp(join(tmpdir(), "eval-workers-")), root = join(dir, "logs");
   t.after(() => rm(dir, { recursive: true, force: true }));

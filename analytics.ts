@@ -171,7 +171,15 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
       else {
         const { header, facts, resume } = (await parseSession(path, signal))!;
         const workers = workersFor(header.id);
-        for (const { file, worker } of workers) workerFacts(file, worker, facts, signal);
+        for (const { file, worker } of workers) {
+          const before = facts.length;
+          try { workerFacts(file, worker, facts, signal); }
+          catch (error) {
+            // A locked store is read by the next pass; one that is damaged is left out until it changes.
+            if (signal?.aborted || [5, 6].includes(Number((error as { errcode?: number }).errcode) & 0xff)) throw error;
+            facts.length = before;
+          }
+        }
         transaction(db, () => {
           db.prepare("DELETE FROM sessions WHERE path = ?").run(path);
           db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime, workers, resume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(path, header.id ?? null, header.cwd ?? null, header.created ?? null, size, mtime, JSON.stringify(workers), resume && JSON.stringify(resume));
