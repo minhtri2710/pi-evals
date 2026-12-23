@@ -44,6 +44,20 @@ test("compareRuns computes per-success cost and tokens and formatComparison hand
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("a trial its time or turn limit stopped lowers the pass rate when its task has checks", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "evals-cmp-limit-"));
+  try {
+    withStore(dir, (db) => {
+      db.prepare("INSERT INTO runs (id, suite, status, created, pid, spec) VALUES ('r', 's', 'done', 1, 1, '{}')").run();
+      const insert = db.prepare("INSERT INTO trials (id, run, task, sha, config, provider, model, rep, status, duration_ms, turns, input, output, cache_read, cache_write, cost, tool_calls, tool_errors, checks) VALUES (?, 'r', 'k', 'sha', 'a', 'p', 'm', 1, ?, 1, 1, 1, 1, 0, 0, 0, 0, 0, ?)");
+      const checks = '[{"command":"true","code":0}]';
+      for (const [id, status, ran] of [["1", "passed", checks], ["2", "timeout", checks], ["3", "turn_limit", checks], ["4", "timeout", "[]"], ["5", "error", checks]] as const) insert.run(id, status, ran);
+      const [group] = compareRuns(db, ["r"]);
+      assert.deepEqual([group!.passed, group!.graded, group!.errors], [1, 3, 4]);
+    });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test("compareRuns aggregates and formats §7 swarm metrics when present", async () => {
   const dir = await mkdtemp(join(tmpdir(), "evals-cmp-s7-"));
   try {

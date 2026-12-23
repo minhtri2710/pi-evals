@@ -55,6 +55,12 @@ Limits: `maxCostUsd` (required), `maxTurns` (40), `trialMinutes` (20), `checkMin
 
 Task fields: `repo`, `commit`, `prompt`, `setup`, `checks`, `tools`, `network`.
 
+## Reading a comparison
+
+`pass 67% (2/3)` is passed trials over graded trials. A trial is graded when its task has checks and it ended by itself (it passed when every check exits 0), or its time or turn limit stopped it (it did not pass, whatever its checks say).
+
+Not graded: tasks without checks, and trials that ended in an error or a failed setup. `errors` counts those two and every trial a time or turn limit stopped. Trials stopped by the budget or a cancel are left out of every number.
+
 ## Model fallbacks
 
 The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidden `pi-model-fallback` notes pi-utils leaves when a model fails and the work moves to another model of its level: per failed model with where the work continued (or "none left"), per switcher (main session, teamwork, swarm, workflow, orchestrator) and the busiest UTC hours. These notes are not usage and do not change the totals.
