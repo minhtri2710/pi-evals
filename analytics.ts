@@ -170,15 +170,19 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
       });
       else {
         const { header, facts, resume } = (await parseSession(path, signal))!;
-        const workers = workersFor(header.id);
-        for (const { file, worker } of workers) {
+        const workers: ReturnType<typeof workerPaths> = [];
+        for (const store of workersFor(header.id)) {
           const before = facts.length;
-          try { workerFacts(file, worker, facts, signal); }
+          try { workerFacts(store.file, store.worker, facts, signal); }
           catch (error) {
-            // A locked store is read by the next pass; one that is damaged is left out until it changes.
-            if (signal?.aborted || [5, 6].includes(Number((error as { errcode?: number }).errcode) & 0xff)) throw error;
+            // A busy or locked store (5, 6) fails the pass. A damaged one (11, 26, or a record that does not parse, which has
+            // no code) is left out until it changes; any other, such as one that cannot be opened, until a later pass reads it.
+            const { errcode } = error as { errcode?: number }, code = errcode === undefined ? undefined : errcode & 0xff;
+            if (signal?.aborted || code === 5 || code === 6) throw error;
             facts.length = before;
+            if (code !== undefined && code !== 11 && code !== 26) continue;
           }
+          workers.push(store);
         }
         transaction(db, () => {
           db.prepare("DELETE FROM sessions WHERE path = ?").run(path);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -113,6 +113,28 @@ test("a damaged worker store is left out; its session and the others are indexed
   await withStoreAsync(dir, async db => {
     assert.equal((await indexSessions(db, root)).indexed, 2);
     assert.equal(summary(db, {}).totals.input, 50);
+  });
+});
+
+test("a worker store that cannot be opened is left out only until it can", { skip: process.getuid?.() === 0 && "root opens any file" }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "eval-unopened-")), root = join(dir, "logs");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(root);
+  await writeFile(join(root, "a.jsonl"), lines(header, { type: "usage", timestamp, id: "u", kind: "executor", usage: { input: 42 } }));
+  const file = join(root, "pi-swarm-" + createHash("sha256").update(header.id).digest("hex").slice(0, 24) + ".sqlite");
+  const store = new DatabaseSync(file);
+  store.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, record TEXT)");
+  store.prepare("INSERT INTO entries VALUES(1,?)").run(JSON.stringify({ id: 1, conversationId: 1, kind: "pi.assistant", model: [{ ...assistant, timestamp: 1 }] }));
+  store.close();
+  await withStoreAsync(dir, async db => {
+    const calls = () => db.prepare("SELECT COUNT(*) AS n FROM facts WHERE worker = 'pi-swarm' AND kind = 'tool'").get()!.n;
+    await chmod(file, 0);
+    await indexSessions(db, root);
+    assert.deepEqual([summary(db, {}).totals.input, calls()], [42, 0]);
+    await chmod(file, 0o600);
+    await indexSessions(db, root);
+    assert.deepEqual([summary(db, {}).totals.input, calls()], [42, 2]);
+    assert.equal((await indexSessions(db, root)).indexed, 0);
   });
 });
 

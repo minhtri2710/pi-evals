@@ -63,7 +63,7 @@ Not graded: tasks without checks, and trials that ended in an error or a failed 
 
 ## Damaged worker files
 
-The statistics also read the database files that teamwork, swarm and similar workers leave beside a session. One that is damaged is left out, so its workers' tool calls are missing from the numbers; everything else is counted.
+The statistics also read the database files that teamwork, swarm and similar workers leave beside a session. One that is damaged is left out, so its workers' tool calls are missing from the numbers; everything else is counted. One that cannot be opened, for example for lack of permission, is left out too and tried again each time the statistics are read.
 
 ## Model fallbacks
 
