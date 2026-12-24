@@ -329,9 +329,9 @@ test("per-config maxCostUsd and maxTokens stop only that trial and let later con
       limits: { ...limits, maxCostUsd: 5 },
     }), []);
     assert.equal(outcome.status, "done");
-    assert.deepEqual(outcome.trials.map((t) => [t.config, t.status]), [["capped", "budget"], ["free", "done"]]);
+    assert.deepEqual(outcome.trials.map((t) => [t.config, t.status]), [["capped", "config_budget"], ["free", "done"]]);
     assert.match(outcome.trials[0]!.error!, /budget: .*remaining \$0\.0000|cost budget \$0\.35 reached/);
-    assert.equal(s.reported.length, 2, "usage is reported even for budget-stopped trial");
+    assert.equal(s.reported.length, 2, "usage is reported even for a config-capped trial");
   } finally { await rm(s.root, { recursive: true, force: true }); }
   const t = await setup(0.01);
   try {
@@ -345,9 +345,22 @@ test("per-config maxCostUsd and maxTokens stop only that trial and let later con
       limits: { ...limits, maxCostUsd: 5 },
     }), []);
     assert.equal(outcome.status, "done");
-    assert.deepEqual(outcome.trials.map((tr) => [tr.config, tr.status]), [["tok", "budget"], ["ok", "done"]]);
+    assert.deepEqual(outcome.trials.map((tr) => [tr.config, tr.status]), [["tok", "config_budget"], ["ok", "done"]]);
     assert.match(outcome.trials[0]!.error!, /token budget 500 reached/);
   } finally { await rm(t.root, { recursive: true, force: true }); }
+});
+
+test("a response that reaches both the suite budget and the config cap stops the run", vm, async () => {
+  const s = await setup(0.4);
+  try {
+    s.faux.setResponses([writes(), writes()]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, s.first, { checks: [] })], {
+      configs: [{ name: "capped", model: "faux/a", thinking: "off", maxTokens: 1 }, { name: "free", model: "faux/b", thinking: "off" }],
+      limits: { ...limits, maxCostUsd: 0.4 },
+    }), []);
+    assert.equal(outcome.status, "budget", outcome.error);
+    assert.deepEqual(outcome.trials.map((tr) => tr.status), ["budget"]);
+  } finally { await rm(s.root, { recursive: true, force: true }); }
 });
 
 test("deps.report runs in finally when usage > 0 even if an error occurred during session.prompt", vm, async () => {

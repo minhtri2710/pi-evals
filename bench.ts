@@ -35,7 +35,7 @@ import { computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./m
 import { transaction, withStore } from "./store.ts";
 import { budgetedRuntime, outputCapProblem } from "./trial-budget.ts";
 
-export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "cancelled";
+export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "config_budget" | "cancelled";
 export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
 export type Check = { command: string; code: number; timedOut: boolean; output: string };
 export type Trial = { id: string; task: string; config: string; rep: number; status: TrialStatus; costUsd: number; durationMs: number; checks: Check[]; mode?: BenchMode; metrics?: TrialMetrics; error?: string };
@@ -248,7 +248,7 @@ export async function runBenchmark(deps: BenchDeps, suite: Suite, scorers: Score
       trials.push(outcome.trial);
       progress(`${item.task.name} · ${item.config.name} · rep ${item.rep}: ${outcome.trial.status} · $${outcome.trial.costUsd.toFixed(4)}`);
       if (signal.aborted || outcome.trial.status === "cancelled") { status = "cancelled"; break; }
-      if (outcome.judgeBudget || (outcome.trial.status === "budget" && !outcome.configBudgetHit)) { status = "budget"; runError = outcome.judgeBudget; break; }
+      if (outcome.judgeBudget || outcome.trial.status === "budget") { status = "budget"; runError = outcome.judgeBudget; break; }
     }
   } catch (error) {
     status = signal.aborted ? "cancelled" : "failed";
@@ -273,14 +273,14 @@ async function runTrial(
   signal: AbortSignal,
   spent: () => number,
   spend: (cost: number) => void
-): Promise<{ trial: Trial; configBudgetHit: boolean; judgeBudget?: string }> {
+): Promise<{ trial: Trial; judgeBudget?: string }> {
   const id = `${runId}-${crypto.randomUUID().slice(0, 8)}`;
   const started = Date.now();
   const model = runtimeModel(deps.runtime, config.model)!;
   const workspace = await mkdtemp(join(deps.workRoot ?? tmpdir(), "pi-evals-"));
   const agentDir = await mkdtemp(join(deps.workRoot ?? tmpdir(), "pi-evals-agent-"));
   const mode = modeOf(config), nonSolo = mode !== "solo";
-  let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined, configBudgetHit = false;
+  let status: TrialStatus | undefined, error: string | undefined, stop: TrialStatus | undefined;
   const byModel = new Map<string, { model: Model<Api>; usage: Usage }>();
   let usage = zeroUsage(), turns = 0, toolCalls = 0, toolErrors = 0, lastStop: string | undefined, turnError: string | undefined, diffStat: string | undefined;
   let sessionMetrics: SessionMetrics | undefined;
@@ -310,9 +310,8 @@ async function runTrial(
         remaining: () => Math.min(suite.limits.maxCostUsd - spent(), config.maxCostUsd !== undefined ? config.maxCostUsd - usage.cost.total : Infinity),
         stopped: () => stop && `the trial stopped (${stop})`,
         refused: (reason) => {
-          if (config.maxCostUsd !== undefined && config.maxCostUsd - usage.cost.total < suite.limits.maxCostUsd - spent()) configBudgetHit = true;
           error ??= reason;
-          halt("budget");
+          halt(config.maxCostUsd !== undefined && config.maxCostUsd - usage.cost.total < suite.limits.maxCostUsd - spent() ? "config_budget" : "budget");
         },
         settled: (used, message) => {
           if (!message.usage) return;
@@ -322,8 +321,8 @@ async function runTrial(
           spend(Number(message.usage.cost?.total) || 0);
           if (stop) return;
           if (spent() >= suite.limits.maxCostUsd) halt("budget");
-          else if (config.maxCostUsd !== undefined && usage.cost.total >= config.maxCostUsd) { configBudgetHit = true; error ??= `config ${config.name} cost budget $${config.maxCostUsd} reached`; halt("budget"); }
-          else if (config.maxTokens !== undefined && trialTokens() >= config.maxTokens) { configBudgetHit = true; error ??= `config ${config.name} token budget ${config.maxTokens} reached`; halt("budget"); }
+          else if (config.maxCostUsd !== undefined && usage.cost.total >= config.maxCostUsd) { error ??= `config ${config.name} cost budget $${config.maxCostUsd} reached`; halt("config_budget"); }
+          else if (config.maxTokens !== undefined && trialTokens() >= config.maxTokens) { error ??= `config ${config.name} token budget ${config.maxTokens} reached`; halt("config_budget"); }
         },
       });
       const onTurn = (stopReason: string, errorMessage?: string) => {
@@ -449,9 +448,9 @@ async function runTrial(
     " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(id, runId, task.name, task.commit, config.name, model.provider, model.id, rep, trial.status, lastStop ?? null,
       trial.durationMs, turns, usage.input, usage.output, usage.cacheRead, usage.cacheWrite, usage.cost.total, toolCalls, toolErrors, JSON.stringify(checks), diffStat ?? null, error ?? null, mode, JSON.stringify(trialMetrics)));
-  const judgeBudget = messages.length && !signal.aborted && trial.status !== "budget"
+  const judgeBudget = messages.length && !signal.aborted && trial.status !== "budget" && trial.status !== "config_budget"
     ? await scoreTrial(deps, suite, scorers, trial, messages, signal, spent, spend) : undefined;
-  return { trial, configBudgetHit, judgeBudget };
+  return { trial, judgeBudget };
 }
 
 class JudgeBudgetRefused extends Error {}

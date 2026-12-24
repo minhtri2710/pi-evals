@@ -57,9 +57,9 @@ Task fields: `repo`, `commit`, `prompt`, `setup`, `checks`, `tools`, `network`.
 
 ## Reading a comparison
 
-`pass 67% (2/3)` is passed trials over graded trials. A trial is graded when its task has checks and it ended by itself (it passed when every check exits 0), or its time or turn limit stopped it (it did not pass, whatever its checks say).
+`pass 67% (2/3)` is passed trials over graded trials. A trial is graded when its task has checks and it ended by itself (it passed when every check exits 0), or its time or turn limit or its config's own `maxCostUsd` or `maxTokens` stopped it (it did not pass, whatever its checks say; its trial status is `timeout`, `turn_limit` or `config_budget`).
 
-Not graded: tasks without checks, and trials that ended in an error or a failed setup. `errors` counts those two and every trial a time or turn limit stopped. Trials stopped by the budget or a cancel are left out of every number.
+Not graded: tasks without checks, and trials that ended in an error or a failed setup. `errors` counts those two and every trial a time limit, turn limit or config cap stopped. Trials stopped by the suite budget (status `budget`) or a cancel are left out of every number. A config cap stops only its trial; the run goes on. A config-capped trial is not judged by scorers.
 
 ## Damaged worker files
 

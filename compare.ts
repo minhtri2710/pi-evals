@@ -32,9 +32,9 @@ const mean = (values: number[]) => values.length ? values.reduce((sum, value) =>
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
 /**
- * One row per run and config: pass rate over trials that ran checks (one its time or turn limit stopped did not pass), mean cost, duration, tokens and turns per trial,
+ * One row per run and config: pass rate over trials that ran checks (one its time or turn limit or its config's own cap stopped did not pass), mean cost, duration, tokens and turns per trial,
  * cost and tokens per passing trial (when at least one passed), §7 swarm metrics when recorded, and the mean of each
- * scorer. Trials a budget or cancel stopped are left out, so they do not count as failures.
+ * scorer. Trials the suite budget or a cancel stopped are left out, so they do not count as failures.
  */
 export function compareRuns(db: DatabaseSync, runs: string[]): Group[] {
   const marks = runs.map(() => "?").join(", ");
@@ -44,8 +44,8 @@ export function compareRuns(db: DatabaseSync, runs: string[]): Group[] {
   const rows = db
     .prepare(
       `SELECT run, config, provider || '/' || model AS model, COUNT(*) AS trials, SUM(status = 'passed') AS passed,\
- SUM(status IN ('passed', 'failed') OR (status IN ('timeout', 'turn_limit') AND checks <> '[]')) AS graded,\
- SUM(status IN ('error', 'setup_failed', 'timeout', 'turn_limit')) AS errors, AVG(cost) AS costUsd,\
+ SUM(status IN ('passed', 'failed') OR (status IN ('timeout', 'turn_limit', 'config_budget') AND checks <> '[]')) AS graded,\
+ SUM(status IN ('error', 'setup_failed', 'timeout', 'turn_limit', 'config_budget')) AS errors, AVG(cost) AS costUsd,\
  AVG(duration_ms) AS durationMs, AVG(input + output + cache_read + cache_write) AS tokens, AVG(turns) AS turns,\
  SUM(cost) AS totalCost, SUM(input + output + cache_read + cache_write) AS totalTokens FROM trials WHERE run IN\
  (${marks}) AND status NOT IN ('budget', 'cancelled') GROUP BY run, config, model ORDER BY run, config`
