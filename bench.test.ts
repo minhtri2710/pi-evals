@@ -220,6 +220,33 @@ test("setup, the agent's bash and the checks run sandboxed: no writes outside th
   } finally { server.close(); delete process.env.FAKE_API_KEY; await rm(s.root, { recursive: true, force: true }); }
 });
 
+test("host git runs nothing a repository nested in the trial's tree configures, and counts its files as ordinary ones", vm, async () => {
+  const s = await setup();
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: s.repo, encoding: "utf8" }).trim();
+  const marker = join(s.root, "ran-on-host");
+  // git enters a submodule entry's directory when the repository there is at the recorded commit, so host and guest make the same one.
+  const same = "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_AUTHOR_DATE=2020-01-01T00:00:00Z GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_COMMITTER_DATE=2020-01-01T00:00:00Z";
+  const make = (dir: string) => `${same} && git init -q ${dir} && echo x > ${dir}/f && git -C ${dir} add f && git -C ${dir} -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm 'chore: x'`;
+  try {
+    execFileSync("sh", ["-c", make("made")], { cwd: s.root });
+    const recorded = execFileSync("git", ["-C", join(s.root, "made"), "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    git("update-index", "--add", "--cacheinfo", `160000,${recorded},sub`);
+    git("commit", "-qm", "chore: a submodule entry");
+    const nest = `${make("sub")} && test "$(git -C sub rev-parse HEAD)" = ${recorded} && git -C sub config core.fsmonitor 'touch ${marker}' && git init -q lib && echo g > lib/g && echo h > lib/h`;
+    s.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("bash", { command: nest })], { stopReason: "toolUse" }),
+      (context: any) => {
+        assert.equal(context.messages.at(-1).isError, false, JSON.stringify(context.messages.at(-1).content));
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    const outcome = await runBenchmark(s.deps, suite([task(s.repo, git("rev-parse", "HEAD"), { tools: ["bash"], checks: [] })], { configs: [{ name: "a", model: "faux/a", thinking: "off" }] }), []);
+    assert.equal(existsSync(marker), false, "the nested repository's command ran on the host");
+    assert.equal(outcome.trials[0]!.status, "done", outcome.trials[0]!.error);
+    withStore(s.data, (db) => assert.equal((db.prepare("SELECT diff_stat FROM trials").get() as any).diff_stat, "2 files changed, 2 insertions(+)"));
+  } finally { await rm(s.root, { recursive: true, force: true }); }
+});
+
 test("where commands cannot be confined a run is refused before anything runs or is spent", async () => {
   const s = await setup();
   const runner = process.env.GONDOLIN_KRUN_RUNNER;

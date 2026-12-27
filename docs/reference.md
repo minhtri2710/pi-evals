@@ -93,6 +93,8 @@ A trial's commands run in Gondolin microVMs (small virtual machines): setup, the
 
 The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. It builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
 
+Before the host runs git on a trial's clone for the diff summary, it removes every `.git` directory or file inside the tree: git would otherwise enter a repository nested there and run what its configuration says. That repository's files then count as ordinary files; a submodule path stays the commit's entry.
+
 In the teamwork and swarm modes the whole session runs in one VM without network: Pi, the mode's extension, its workers, and the git commands and checks they run. That VM also sees, read-only, the packages of pi-evals, Pi and the extension. It works on its own copy of the git metadata. Your keys stay on your computer: the VM asks for each model request, and pi-evals makes it, only for the config's `model` and `verifierModel`, and counts it toward the budget. The VM gets up to 4 GB of memory.
 
 The checks decide whether a trial passed, and they run outside that VM's reach. The turn count, tool counts, worker metrics and the transcript a judge reads come from the session itself, so an extension you do not trust could falsify them, and with them the turn limit; the budget and the time limit hold either way.
