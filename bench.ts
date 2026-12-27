@@ -21,7 +21,7 @@ import {
   SessionManager,
   SettingsManager
 } from "@earendil-works/pi-coding-agent";
-import { capRequest } from "@minhtri2710/pi-durable-shared/budget";
+import { capRequest, outputCapProblem } from "@minhtri2710/pi-durable-shared/budget";
 import { git, run } from "@minhtri2710/pi-durable-shared/command";
 import { addUsage, emptyLoader, runtimeModel, zeroUsage } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -33,7 +33,7 @@ import { weighed } from "./guest-protocol.ts";
 import { guestPackages, runGuestSession } from "./guest-session.ts";
 import { computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./metrics.ts";
 import { transaction, withStore } from "./store.ts";
-import { budgetedRuntime, outputCapProblem } from "./trial-budget.ts";
+import { budgetedRuntime } from "./trial-budget.ts";
 
 export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "config_budget" | "cancelled";
 export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";

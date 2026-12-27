@@ -1,6 +1,6 @@
 import { type Api, type AssistantMessage, createAssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { capRequest, refusal } from "@minhtri2710/pi-durable-shared/budget";
+import { capRequest, outputCapProblem, refusal } from "@minhtri2710/pi-durable-shared/budget";
 
 type Stream = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => ReturnType<typeof createAssistantMessageEventStream>;
 export type TrialBudget = {
@@ -14,18 +14,6 @@ export type TrialBudget = {
   settled: (model: Model<Api>, message: AssistantMessage) => void;
   refused: (reason: string) => void;
 };
-
-/** The response adapters that either omit the cap by configuration or reject it for ChatGPT sign-in. */
-export async function outputCapProblem(runtime: ModelRuntime, model: Model<Api>, options?: SimpleStreamOptions): Promise<string | undefined> {
-  if (model.api !== "openai-responses" && model.api !== "openai-codex-responses") return;
-  if ((model.compat as { supportsMaxOutputTokens?: boolean } | undefined)?.supportsMaxOutputTokens === false) return "its adapter disables the output cap";
-  if (model.api !== "openai-responses" || model.provider !== "openai") return;
-  const resolved = await runtime.getAuth(model, { apiKey: options?.apiKey, env: options?.env, signal: options?.signal });
-  const apiKey = options?.apiKey ?? resolved?.auth.apiKey;
-  if ((resolved?.auth.baseUrl ?? model.baseUrl) === "https://api.openai.com/v1" && !apiKey?.startsWith("sk-")) {
-    return "ChatGPT sign-in does not support the output cap; use an OpenAI API key";
-  }
-}
 
 /**
  * `runtime` with every chat request, of the session and of the workers its extensions start (they reach models through the
