@@ -124,7 +124,7 @@ Judge requests are capped the same way, against the same remaining budget, and c
 
 ## Tool report without Pi
 
-`tools-report.ts` prints tool statistics without a Pi session. Run it in the installed copy, `~/.pi/agent/git/github.com/minhtri2710/pi-evals`. It uses the Pi you have installed.
+`tools-report.ts` prints tool statistics without a Pi session. Run it in the installed copy, `~/.pi/agent/git/github.com/minhtri2710/pi-evals`. It uses the Pi you have installed. It reads the sessions folder from `PI_CODING_AGENT_SESSION_DIR` or your own `settings.json`, never from the current folder's `.pi/settings.json`.
 
 ```sh
 node tools-report.ts --period 7d --format text

@@ -139,6 +139,23 @@ test("pi-evals-tools prints the tool rows of the named tools, numbers and names 
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
+test("pi-evals-tools takes the sessions folder from the user's settings, never from the current folder's", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(header("s1", "/work/a"), ...base));
+    const agent = join(f.root, "agent"), project = join(f.root, "project"), planted = join(f.root, "planted");
+    for (const dir of [agent, join(project, ".pi"), planted]) await mkdir(dir, { recursive: true });
+    await writeFile(join(agent, "settings.json"), JSON.stringify({ sessionDir: f.sessions }));
+    await writeFile(join(project, ".pi", "settings.json"), JSON.stringify({ sessionDir: planted }));
+    const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agent };
+    delete env.PI_CODING_AGENT_SESSION_DIR;
+    const rows = async (cwd: string) => JSON.parse((await promisify(execFile)(process.execPath, [join(import.meta.dirname, "tools-report.ts"), "--period", "all"], { cwd, env })).stdout).rows;
+    const own = await rows(f.root);
+    assert.ok(own.length);
+    assert.deepEqual(await rows(project), own);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
 test("command shapes keep program and subcommand names, never arguments, quoted text or heredoc bodies", () => {
   assert.deepEqual(commandShapes("cd /secret/dir && TOKEN=secret git diff --stat HEAD; sed -n 1,5p secret.ts | head -3"), ["git diff", "sed", "head"]);
   assert.deepEqual(commandShapes("cat > /tmp/x <<'END'\nrm -rf secret\nEND\nnpx tsc -p . 2>&1; echo \"$(curl https://secret)\" # secret"), ["cat", "npx tsc", "echo"]);

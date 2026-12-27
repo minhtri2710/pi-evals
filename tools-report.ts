@@ -44,7 +44,7 @@ try {
   const { evalsDir, periodFilter, sessionsRoot } = await import("./index.ts");
   const { withStore, withStoreAsync } = await import("./store.ts");
   const filter = periodFilter(values.period, undefined);
-  const root = sessionsRoot({ sessionDir: SettingsManager.create(process.cwd()).getSessionDir() });
+  const root = sessionsRoot({ sessionDir: SettingsManager.create(process.cwd(), undefined, { projectTrusted: false }).getSessionDir() });
   await withStoreAsync(evalsDir(), (db) => indexSessions(db, root, controller.signal));
   const wanted = names && new Set(names), keep = (tool: string) => !wanted || wanted.has(tool);
   const { rows, commands, lowUse } = withStore(evalsDir(), (db) => ({
