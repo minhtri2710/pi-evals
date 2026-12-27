@@ -1,17 +1,21 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { CAUSES_HASH } from "./causes.ts";
 
 /**
  * The global evals database. Sessions and facts are an index of Pi's session files, rebuilt from them at will; runs,
- * trials and scores are pi-evals' own records.
+ * trials and scores are pi-evals' own records. meta holds the key of unknown causes' fingerprints, which outlasts a
+ * rebuild of the index, and the hash of the cause list the index was made with.
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (path TEXT PRIMARY KEY, id TEXT, cwd TEXT, created INTEGER, size INTEGER NOT NULL, mtime INTEGER NOT NULL, workers TEXT NOT NULL, resume TEXT);
 CREATE TABLE IF NOT EXISTS facts (path TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE, key TEXT NOT\
  NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT, provider TEXT, model TEXT, input INTEGER, output\
  INTEGER, cache_read INTEGER, cache_write INTEGER, cost REAL, tool TEXT, error INTEGER, layer TEXT, outcome\
- TEXT, duration REAL, worker TEXT, skill TEXT, reference TEXT, target TEXT, command TEXT);
+ TEXT, duration REAL, worker TEXT, skill TEXT, reference TEXT, target TEXT, command TEXT, cause TEXT);
+CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS facts_path ON facts(path);
 CREATE INDEX IF NOT EXISTS facts_key ON facts(key);
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, suite TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL, ended INTEGER, pid INTEGER NOT NULL, spec TEXT NOT NULL, error TEXT);
@@ -31,17 +35,21 @@ function open(dir: string) {
   const db = new DatabaseSync(join(dir, "evals.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;");
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0) !== 7) transaction(db, () => {
-      const version = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
-      if (![0, 1, 2, 3, 4, 5, 6, 7].includes(version)) throw new Error("Unknown evals database schema");
-      if (version < 5) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
+    const version = () => Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+    const causes = () => db.prepare("SELECT value FROM meta WHERE name = 'causes'").get()?.value;
+    if (version() !== 8 || causes() !== CAUSES_HASH) transaction(db, () => {
+      const found = version();
+      if (![0, 1, 2, 3, 4, 5, 6, 7, 8].includes(found)) throw new Error("Unknown evals database schema");
+      if (found < 8) db.exec("DROP TABLE IF EXISTS facts; DROP TABLE IF EXISTS sessions;");
       db.exec(SCHEMA);
-      // Scrub old command shapes immediately, and make the next index pass reread the affected files.
-      db.exec("UPDATE sessions SET size = -1, resume = NULL WHERE path IN (SELECT path FROM facts WHERE kind = 'command'); DELETE FROM facts WHERE kind = 'command';");
+      // A changed cause list: the index is made anew from the session files.
+      if (causes() !== CAUSES_HASH) db.exec("DELETE FROM sessions");
+      db.prepare("INSERT OR REPLACE INTO meta VALUES ('causes', ?)").run(CAUSES_HASH);
+      db.prepare("INSERT OR IGNORE INTO meta VALUES ('key', ?)").run(randomBytes(32).toString("hex"));
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       if (!cols.has("mode")) db.exec("ALTER TABLE trials ADD COLUMN mode TEXT");
       if (!cols.has("metrics")) db.exec("ALTER TABLE trials ADD COLUMN metrics TEXT");
-      db.exec("PRAGMA user_version=7");
+      db.exec("PRAGMA user_version=8");
     });
     return db;
   } catch (error) { db.close(); throw error; }

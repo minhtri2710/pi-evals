@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { collectSessionMetrics, computeTrialMetrics } from "./metrics.ts";
 import { withStore } from "./store.ts";
 
-test("store migrates v5 -> v7 in place, preserving runs, trials, scores, facts and sessions idempotently", async () => {
+test("an older database keeps its runs, trials and scores and has its session index made anew, idempotently", async () => {
   const dir = await mkdtemp(join(tmpdir(), "evals-mig-"));
   try {
     const dbPath = join(dir, "evals.sqlite");
@@ -29,23 +29,22 @@ test("store migrates v5 -> v7 in place, preserving runs, trials, scores, facts a
     legacy.close();
 
     withStore(dir, (db) => {
-      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
+      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 8);
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       assert.ok(cols.has("mode"));
       assert.ok(cols.has("metrics"));
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM runs").get()?.n, 1);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM trials").get()?.n, 1);
       assert.equal(db.prepare("SELECT COUNT(*) AS n FROM scores").get()?.n, 1);
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n, 1);
-      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts").get()?.n, 1);
-      assert.equal(db.prepare("SELECT size FROM sessions").get()?.size, -1);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()?.n, 0);
+      assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts").get()?.n, 0);
       const trial = db.prepare("SELECT id, status, mode, metrics FROM trials WHERE id = 't-old'").get() as any;
       assert.deepEqual({ ...trial }, { id: "t-old", status: "passed", mode: null, metrics: null });
     });
 
-    // Reopening at v7 stays idempotent.
+    // Reopening at v8 stays idempotent.
     withStore(dir, (db) => {
-      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
+      assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 8);
       assert.equal(db.prepare("SELECT id FROM trials WHERE id = 't-old'").get()?.id, "t-old");
     });
   } finally { await rm(dir, { recursive: true, force: true }); }

@@ -69,6 +69,18 @@ The statistics also read the database files that teamwork, swarm and similar wor
 
 The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidden `pi-model-fallback` notes pi-utils leaves when a model fails and the work moves to another model of its level: per failed model with where the work continued (or "none left"), per switcher (main session, teamwork, swarm, workflow, orchestrator) and the busiest UTC hours. These notes are not usage and do not change the totals.
 
+## Errors by cause
+
+`eval_read` view `errors` and `/evals errors [period]` show why tool calls failed, at no cost. Each row has the tool, the host (`main`, or the worker store that ran it), the layer (direct, or nested inside a script), the cause, how often, in how many sessions, the first and last time (UTC), and the start of the latest session's id, as view `sessions` prints it. Rows are sorted by count; the last time tells whether a cause is still happening. `eval_read` also takes `project` and `limit`.
+
+Exit codes are listed after the other causes, by exit code and host, with the outcome: `nonzero` when a receipt records the exit, `error` when only the call's message does. Exit 1 is often no failure, as with a `grep` that finds nothing. `limit` (default 20) applies to each of the two parts.
+
+A Code Mode script that only passes on a failed nested call is not counted, so that failure counts once: its error, after the class name, is the nested call's whole message (Pi keeps 500 characters of a nested error, and a cut one has to match up to the cut). A script's own errors count, also when it caught a nested failure first. So this view shows fewer script failures than view `tools` counts.
+
+The index never holds an error's text. A cause is one of the fixed strings in `causes.ts`, matched per tool against the whole message; the only parts filled in are integers and words from lists there (a validation rule, a parameter name, a sandbox global). A message that is not on the list is shown as `unrecognized #1a2b3c4d`, a keyed fingerprint of its first line without quoted text, paths, addresses, long words and words with digits: the same error keeps the same name, and its text is not readable from the index. The key lies in the same file, so whoever has that file can test a guess. To see what such a cause is, read the latest session. Output of `bash` gets no fingerprint: only how the command ended is kept, and a long output whose end Pi cut off shows as such. A tool name that is not a plain name (a model can invent one) is shown as `?`.
+
+Unlike the tool report below, this view is not meant for a public issue: it holds session ids, and fingerprints of your errors. Editing `causes.ts`, as an update of pi-evals may, makes the index anew from the session files at the next read; runs, trials and scores are kept, and so is the key.
+
 ## Running and cancelling
 
 `/evals benchmark` returns once you approve it. The run goes on in the background, its progress in the status line, and you are told when it ends. `/evals cancel` stops it. One benchmark runs at a time.

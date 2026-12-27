@@ -3,6 +3,7 @@ import { basename, dirname, join } from "node:path";
 import { readDurableStore } from "@minhtri2710/pi-durable-shared/durable-store";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Fact, Usage } from "./analytics.ts";
+import { causeOf, errorMessage, relays, type Fingerprint } from "./causes.ts";
 
 export type Outcome = "ok" | "error" | "cancelled" | "nonzero" | "missing" | "unknown";
 const RECEIPT = "pi-evals:tools";
@@ -19,7 +20,7 @@ type Receipt = { id: string; source?: string; exit?: number; skills?: { name: st
  */
 export type RawCall = {
   type?: unknown; id?: unknown; name?: unknown; toolName?: unknown; status?: unknown; isError?: unknown; exitCode?: unknown; durationMs?: unknown;
-  args?: unknown; arguments?: { command?: unknown; code?: unknown };
+  args?: unknown; error?: unknown; arguments?: { command?: unknown; code?: unknown };
   details?: { exitCode?: unknown; exit_code?: unknown; skillReads?: unknown; calls?: unknown };
 };
 export type RawMessage = RawCall & {
@@ -94,6 +95,8 @@ export function commandShapes(command: unknown): string[] {
   return shapes;
 }
 const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
+/** A tool name as stored and shown. A model or an MCP server can make one up, so anything but a plain name is "?". */
+export const toolName = (v: unknown) => typeof v === "string" && NAME.test(v) ? v : "?";
 /**
  * The namespace names a Code Mode section lists, from the lines after "Namespaces of tools scripts can call" up to the
  * section's end: "- <name>: description" or "- <name> (connecting...)". Only the names, never the descriptions.
@@ -185,10 +188,12 @@ export function observeTools(pi: ExtensionAPI) {
   });
 }
 
+const exitOf = (call: RawCall, receipt?: Receipt) => receipt?.exit ?? call.details?.exitCode ?? call.details?.exit_code ?? call.exitCode;
+
 function outcome(call: RawCall, receipt?: Receipt): Outcome {
   if (call.status === "cancelled") return "cancelled";
   if (call.status === "unfinished" || call.status === "running") return "missing";
-  const exit = receipt?.exit ?? call.details?.exitCode ?? call.details?.exit_code ?? call.exitCode;
+  const exit = exitOf(call, receipt);
   if (Number.isInteger(exit) && exit !== 0) return "nonzero";
   if (call.isError === true || call.status === "error") return "error";
   if (call.isError === false || call.status === "ok") return "ok";
@@ -223,9 +228,10 @@ export type EvidenceState = { branches: [string, Open][]; latest: Open; receipts
 
 /**
  * Each entry inherits its branch's open calls. Do not join to the latest model or to an unrelated branch.
+ * A failed call gets its cause; one that only passes on a failed nested call gets none, so that failure counts once.
  * `resume` continues from a saved state: an open call's fact from before comes from `fact` by key, and `touched` lists those it changed.
  */
-export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: EvidenceState; fact: (key: string) => Fact }) {
+export function toolEvidence(facts: Fact[], print: Fingerprint, worker?: string, resume?: { state: EvidenceState; fact: (key: string) => Fact }) {
   const restore = (open: Open): Pending[] => open.map(([id, key]) => ({ id, key }));
   const dump = (open: Pending[]): Open => open.map(p => [p.id, p.key]);
   const branches = new Map<string, Pending[]>(resume?.state.branches.map(([id, open]) => [id, restore(open)]));
@@ -272,7 +278,7 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
       for (const [i, block] of list<RawCall>(message.content).entries()) {
         if (block?.type !== "toolCall" || typeof block.id !== "string") continue;
         const fact: Fact = { key: key + ":call:" + i, kind: "tool", at, layer: "direct", outcome: "missing", worker,
-          tool: nameOf(block.name) ?? "?", provider: nameOf(message.provider), model: nameOf(message.responseModel ?? message.model) };
+          tool: toolName(block.name), provider: nameOf(message.provider), model: nameOf(message.responseModel ?? message.model) };
         facts.push(fact);
         if (fact.tool === "bash") commands(fact, block);
         if (fact.tool === "codemode") for (const [j, name] of discoveredNames(block.arguments?.code).entries()) facts.push({ key: fact.key + ":api:" + j, kind: "discovery", at, tool: name, worker });
@@ -283,26 +289,31 @@ export function toolEvidence(facts: Fact[], worker?: string, resume?: { state: E
       if (match) pending = pending.filter((p) => p !== match);
       const direct: Fact = match ? factOf(match) : { key, kind: "tool", at, layer: "direct", worker };
       if (!match) facts.push(direct);
-      const apply = (fact: Fact, call: RawCall, id: string | undefined) => {
+      const apply = (fact: Fact, call: RawCall, id: string | undefined, text: (tool: string) => string | undefined) => {
         const receipt = id === undefined ? undefined : receipts.get(id);
         if (id !== undefined) receipts.delete(id);
         fact.source = nameOf(receipt?.source);
         fact.outcome = outcome(call, receipt);
         fact.error = fact.outcome === "error";
         fact.duration = duration(call.durationMs);
-        fact.tool = nameOf(call.toolName ?? call.name) ?? "?";
+        const tool = fact.tool = toolName(call.toolName ?? call.name);
+        fact.cause = fact.outcome === "error" || fact.outcome === "nonzero" ? causeOf(tool, fact.outcome, exitOf(call, receipt), text(tool), print) : undefined;
         if (fact.tool === "skill_search" && fact.outcome === "ok") {
           const reads = fact.layer === "direct" ? call.details?.skillReads : receipt?.skills;
           for (const [i, item] of list(reads).entries()) skillFact(item?.name, "loaded", fact.key + ":skill:" + i, item?.reference);
         }
       };
-      apply(direct, message, message.toolCallId);
+      const said = list<{ type?: unknown; text?: unknown }>(message.content).flatMap((block) => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n");
+      apply(direct, message, message.toolCallId, (tool) => errorMessage(tool, said));
+      const failures: unknown[] = [];
       for (const [i, [id, child]] of [...children(message)].entries()) {
         const nested: Fact = { kind: "tool", key: direct.key + ":nested:" + i, at: direct.at, provider: direct.provider, model: direct.model, layer: "nested", worker };
-        apply(nested, child, id);
+        apply(nested, child, id, (tool) => errorMessage(tool, typeof child.error === "string" ? child.error : ""));
+        if (nested.cause !== undefined) failures.push(child.error);
         facts.push(nested);
         if (nested.tool === "bash") commands(nested, child);
       }
+      if (direct.cause !== undefined && relays(errorMessage(direct.tool!, said), failures)) direct.cause = undefined;
     }
     branches.set(entry.id, pending);
     latest = pending;
@@ -319,7 +330,7 @@ export function workerPaths(path: string, id: string, files: Map<string, string>
   });
 }
 
-export function workerFacts(file: string, worker: string, facts: Fact[], signal?: AbortSignal) {
+export function workerFacts(file: string, worker: string, facts: Fact[], print: Fingerprint, signal?: AbortSignal) {
   readDurableStore(file, (store) => {
     const conversations = new Map<unknown, ReturnType<typeof toolEvidence>>();
     for (const record of store.entries() ?? []) {
@@ -330,7 +341,7 @@ export function workerFacts(file: string, worker: string, facts: Fact[], signal?
       const at = message?.timestamp;
       if (!message || typeof at !== "number" || !Number.isFinite(at)) continue;
       let observe = conversations.get(e.conversationId);
-      if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, worker));
+      if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, print, worker));
       observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, at);
     }
   });

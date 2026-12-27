@@ -5,7 +5,7 @@ import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
 import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
-import { formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
+import { errorStats, formatErrors, formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -114,21 +114,21 @@ async function approve(ctx: ExtensionContext, title: string, body: string, signa
   if (!ok) throw new Error("The user declined.");
 }
 
-const VIEWS = ["summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "scores"] as const;
+const VIEWS = ["summary", "tools", "errors", "skills", "sessions", "suites", "scorers", "runs", "run", "scores"] as const;
 const GROUPS: readonly Group[] = ["tool", "model", "extension", "worker"];
 const ReadSchema = Type.Object({
   view: Type.Unsafe<(typeof VIEWS)[number]>(
     StringEnum(VIEWS, {
       description:
         "summary: usage, cost and errors by model and source, and model fallbacks; tools: layers, outcomes and p50/p95" +
-          " latency; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs:" +
+          " latency; errors: failed calls by cause, host and layer, exit codes apart; skills: load and reference receipts; sessions: recent sessions; suites/scorers: definitions; runs:" +
           " benchmark runs; run: one run's trials; scores: stored scores"
     })),
   group: Type.Optional(Type.Unsafe<Group>(StringEnum(GROUPS, { description: "tools: further split by provider/model, extension or worker host" }))),
-  period: Type.Optional(Type.String({ description: "summary/tools/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
-  project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/skills/sessions: only sessions whose cwd contains this text" })),
+  period: Type.Optional(Type.String({ description: "summary/tools/errors/skills/sessions: 24h, 7d, 4w or all (default 30d)" })),
+  project: Type.Optional(Type.String({ maxLength: 500, description: "summary/tools/errors/skills/sessions: only sessions whose cwd contains this text" })),
   id: Type.Optional(Type.String({ maxLength: 200, description: "run: the run id; scores: a target (session:<id> or trial:<id>)" })),
-  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIMIT, description: "sessions/runs/scores: how many rows (default 20)" })),
+  limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIMIT, description: "errors/sessions/runs/scores: how many rows (errors: of causes and of exit codes each; default 20)" })),
 });
 const ScoreSchema = Type.Object({
   scorers: Type.Array(Type.String({ maxLength: 64 }), { minItems: 1, maxItems: 10, description: "Scorer names from evals/scorers/<name>.md" }),
@@ -157,6 +157,7 @@ export default function (pi: ExtensionAPI) {
     switch (params.view) {
       case "summary": { const filter = periodFilter(params.period, params.project); return formatSummary(await withIndex(signal, (db) => summary(db, filter)), filter.label + (params.project ? ` · project ~ ${params.project}` : "")); }
       case "tools": { const filter = periodFilter(params.period, params.project); return formatTools(await withIndex(signal, (db) => toolStats(db, filter, params.group))); }
+      case "errors": { const filter = periodFilter(params.period, params.project); return formatErrors(await withIndex(signal, (db) => errorStats(db, filter, limit)), filter.label + (params.project ? ` · project ~ ${params.project}` : "")); }
       case "skills": { const filter = periodFilter(params.period, params.project); return formatSkills(await withIndex(signal, (db) => skillStats(db, filter))); }
       case "sessions": { const filter = periodFilter(params.period, params.project); return formatSessions(await withIndex(signal, (db) => sessionStats(db, filter, limit))); }
       case "suites": {
@@ -316,10 +317,10 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_read", label: "Evals Read", annotations: { readOnlyHint: true },
     description:
       "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the" +
-        " sessions directory (numbers and names only, never message text); usage follows Pi's totals (assistant messages," +
+        " sessions directory (it keeps numbers, names, each session's file path and folder, and causes from a fixed list; an error not on the list is kept as a keyed fingerprint of its shape, never its text); usage follows Pi's totals (assistant messages," +
         " appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and" +
         " branch summaries), and an entry a fork copied is counted once. Views: summary, tools (group by" +
-        " tool/model/extension/worker), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs," +
+        " tool/model/extension/worker), errors (by cause), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs," +
         " run (id), scores (id = session:<id> or trial:<id>).",
     parameters: ReadSchema,
     async execute(_id, params, signal) { return text(await read(params, signal)); } });
@@ -356,11 +357,11 @@ export default function (pi: ExtensionAPI) {
     } });
 
   const USAGE =
-    "Usage: /evals dashboard [period] [project] · /evals [summary|skills|sessions] [period] · /evals tools [period]" +
+    "Usage: /evals dashboard [period] [project] · /evals [summary|errors|skills|sessions] [period] · /evals tools [period]" +
       " [tool|model|extension|worker] · /evals suites|scorers|runs · /evals run <id> · /evals compare <run> [run…] ·" +
       " /evals benchmark <suite> · /evals score <scorer>[,<scorer>…] · /evals cancel [id]";
-  pi.registerCommand("evals", { description: "Pi analytics and evals: dashboard, summary, tools, skills, sessions, suites, scorers, runs, run, compare, benchmark, score, cancel", getArgumentCompletions: (prefix) => {
-    const values = ["dashboard", "summary", "tools", "skills", "sessions", "suites", "scorers", "runs", "run", "compare", "benchmark", "score", "cancel"];
+  pi.registerCommand("evals", { description: "Pi analytics and evals: dashboard, summary, tools, errors, skills, sessions, suites, scorers, runs, run, compare, benchmark, score, cancel", getArgumentCompletions: (prefix) => {
+    const values = ["dashboard", "summary", "tools", "errors", "skills", "sessions", "suites", "scorers", "runs", "run", "compare", "benchmark", "score", "cancel"];
     const hits = values.filter((value) => value.startsWith(prefix));
     return hits.length ? hits.map((value) => ({ value, label: value })) : null;
   }, handler: async (args, ctx) => {
@@ -376,7 +377,7 @@ export default function (pi: ExtensionAPI) {
       }
       let out: string;
       if (verb === "tools" && rest.length <= 2) out = await read({ view: verb, period: rest[0], group: rest[1] as Group | undefined });
-      else if (verb === "summary" || verb === "skills" || verb === "sessions") out = await read({ view: verb, period: rest[0] });
+      else if (verb === "summary" || verb === "errors" || verb === "skills" || verb === "sessions") out = await read({ view: verb, period: rest[0] });
       else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb });
       else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] });
       else if (verb === "compare" && rest.length) out = formatComparison(withStore(evalsDir(), (db) => compareRuns(db, rest)));

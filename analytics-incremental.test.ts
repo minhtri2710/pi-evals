@@ -24,7 +24,7 @@ function entries(n: number) {
 }
 
 async function rows(data: string) {
-  return withStoreAsync(data, async (db) => db.prepare("SELECT path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference, target FROM facts ORDER BY path, key, kind").all().map((row) => ({ ...row })));
+  return withStoreAsync(data, async (db) => db.prepare("SELECT path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost, tool, error, layer, outcome, duration, worker, skill, reference, target, cause FROM facts ORDER BY path, key, kind").all().map((row) => ({ ...row })));
 }
 
 test("a session file indexed while it grows, is cut mid line, rewritten or truncated gives the facts of a whole parse", async (t) => {

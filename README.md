@@ -7,7 +7,7 @@ pi-evals shows what your Pi sessions cost and how well they went, and lets you c
 ## What you can do with it
 
 - **See your usage.** Estimated cost, tokens and tool errors by model, across all sessions.
-- **Find weak spots.** Which tools fail or are slow, and which skills get loaded.
+- **Find weak spots.** Which tools fail or are slow, why they fail, and which skills get loaded.
 - **Get a second opinion.** A model you choose, the *judge*, scores a session against your checklist.
 - **Compare models fairly.** A *benchmark* gives each model the same task on a copy of your project, then runs your tests.
 
@@ -41,6 +41,7 @@ Use the left and right arrows to change views and Esc to close. `/evals summary`
 | --- | --- |
 | `/evals summary 7d` | Totals for the last seven days |
 | `/evals tools`, `skills`, `sessions` | Details by tool, skill or session |
+| `/evals errors 7d` | The most common errors by cause, without their text |
 | `/evals score <name>` | Score the current session with your checklist |
 | `/evals benchmark <name>` | Run a benchmark |
 | `/evals runs`, `/evals compare <run>` | Past runs and their comparison |

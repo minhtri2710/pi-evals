@@ -3,13 +3,14 @@ import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { toolEvidence, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
+import { fingerprint, type Fingerprint } from "./causes.ts";
+import { toolEvidence, toolName, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
 import { transaction } from "./store.ts";
 
 export type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 /**
- * One countable fact of a session entry: model usage or a tool result. Only numbers and names are kept, never message
- * text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
+ * One countable fact of a session entry: model usage or a tool result. Only numbers, names and a failed call's cause
+ * (causes.ts) are kept, never message text, tool arguments or tool output. `key` is the entry's identity (id, timestamp, type): a fork or clone copies
  * entries with their identity, so a fact two session files share is counted once.
  */
 export type Fact = {
@@ -24,6 +25,7 @@ export type Fact = {
   error?: boolean;
   layer?: "direct" | "nested";
   outcome?: Outcome;
+  cause?: string;
   duration?: number;
   worker?: string;
   skill?: string;
@@ -56,7 +58,7 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
         }
       ];
     if (message?.role === "toolResult") {
-      return message.usage ? [{ key: `${key}|usage`, at, kind: "tool_usage", source: `tool:${message.toolName}`, usage: message.usage }] : [];
+      return message.usage ? [{ key: `${key}|usage`, at, kind: "tool_usage", source: `tool:${toolName(message.toolName)}`, usage: message.usage }] : [];
     }
     return [];
   }
@@ -104,10 +106,10 @@ type StoredFact = Fact & { rowid: number };
  * the same: otherwise undefined. Lines end at \n, \r\n or \r, as readline splits them. The returned resume is null when
  * the file ends without a newline, whose last line may still grow, or before its first line.
  */
-async function parseSession(path: string, signal?: AbortSignal, from?: { resume: Resume; fact: (key: string) => StoredFact }) {
+async function parseSession(path: string, print: Fingerprint, signal?: AbortSignal, from?: { resume: Resume; fact: (key: string) => StoredFact }) {
   let header: { id?: string; cwd?: string; created?: number } = {};
   const facts: Fact[] = [];
-  const observe = toolEvidence(facts, undefined, from && { state: from.resume.evidence, fact: from.fact });
+  const observe = toolEvidence(facts, print, undefined, from && { state: from.resume.evidence, fact: from.fact });
   const skip = from?.resume.offset ?? 0, hash = createHash("sha256");
   let first = !from, read = 0, checked = !from, pending: Buffer[] = [];
   const line = (text: string) => {
@@ -161,16 +163,17 @@ class Raced extends Error {}
  */
 export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<IndexResult> {
   const { files, stores } = await sessionFiles(root);
+  const print = fingerprint(String(db.prepare("SELECT value FROM meta WHERE name = 'key'").get()!.value));
   const known = new Map((db.prepare("SELECT path, id, size, mtime, workers, resume FROM sessions").all() as { path: string; id: string; size: number; mtime: number; workers: string; resume: string | null }[]).map((row) => [row.path, row]));
   const present = new Set(files);
   let removed = 0;
   for (const path of known.keys()) if (!present.has(path)) { db.prepare("DELETE FROM sessions WHERE path = ?").run(path); removed++; }
   const load = db.prepare("SELECT rowid, key, at, kind, layer, outcome, worker, tool, provider, model FROM facts WHERE path = ? AND key = ? LIMIT 2");
-  const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
+  const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, cause = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
   const insert = db.prepare(
     "INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost," +
-      " tool, error, layer, outcome, duration, worker, skill, reference, target, command) VALUES (?, ?, ?, ?, ?, ?, ?," +
-      " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      " tool, error, layer, outcome, duration, worker, skill, reference, target, command, cause) VALUES (?, ?, ?, ?, ?, ?, ?," +
+      " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   let indexed = 0, done = 0;
   for (const path of files) {
     signal?.throwIfAborted();
@@ -206,11 +209,12 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
           fact.skill ?? null,
           fact.reference ?? null,
           fact.target ?? null,
-          fact.command ?? null);
+          fact.command ?? null,
+          fact.cause ?? null);
       }
     };
     const saved = row?.resume && sameWorkers ? JSON.parse(row.resume) as Resume : undefined;
-    const tail = saved && size >= saved.offset ? await parseSession(path, signal, { resume: saved, fact: (key) => {
+    const tail = saved && size >= saved.offset ? await parseSession(path, print, signal, { resume: saved, fact: (key) => {
       const [found, twice] = load.all(path, key) as unknown as StoredFact[];
       // Gone (another pass rewrote the file's rows) or ambiguous (a duplicated entry): the whole file is parsed again.
       if (!found || twice) throw new Raced();
@@ -220,15 +224,15 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
       if (tail) transaction(db, () => {
         const moved = db.prepare("UPDATE sessions SET size = ?, mtime = ?, resume = ? WHERE path = ? AND resume = ?").run(size, mtime, tail.resume && JSON.stringify(tail.resume), path, row!.resume);
         if (moved.changes !== 1) throw new Raced();
-        for (const fact of tail.touched) update.run(fact.source ?? null, fact.outcome ?? null, fact.error ? 1 : 0, fact.duration ?? null, fact.tool ?? null, fact.rowid);
+        for (const fact of tail.touched) update.run(fact.source ?? null, fact.outcome ?? null, fact.cause ?? null, fact.error ? 1 : 0, fact.duration ?? null, fact.tool ?? null, fact.rowid);
         insertAll(tail.facts);
       });
       else {
-        const { header, facts, resume } = (await parseSession(path, signal))!;
+        const { header, facts, resume } = (await parseSession(path, print, signal))!;
         const workers: ReturnType<typeof workerPaths> = [];
         for (const store of workersFor(header.id)) {
           const before = facts.length;
-          try { workerFacts(store.file, store.worker, facts, signal); }
+          try { workerFacts(store.file, store.worker, facts, print, signal); }
           catch (error) {
             // A busy or locked store (5, 6) fails the pass. A damaged one (11, 26, or a record that does not parse, which has
             // no code) is left out until it changes; any other, such as one that cannot be opened, until a later pass reads it.
@@ -453,6 +457,29 @@ export function lowUseTools(db: DatabaseSync, filter: Filter, below: number): Lo
   return [...rows.values()].filter((r) => r.calls < below).sort((a, b) => a.calls - b.calls || b.offered - a.offered || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
 }
 
+export type ErrorRow = { tool: string; host: string; layer: "direct" | "nested"; outcome: "error" | "nonzero"; cause: string; count: number; first: number; last: number; sessions: number; session: string };
+/** Failed calls by cause: the causes other than an exit code, and the exit codes, each most frequent first. */
+export type Errors = { causes: ErrorRow[]; exits: ErrorRow[] };
+export function errorStats(db: DatabaseSync, filter: Filter, limit: number): Errors {
+  const { sql, params } = scoped(filter);
+  const rows = new Map<string, ErrorRow & { paths: Set<string> }>();
+  const query = db.prepare(`SELECT f.tool, COALESCE(f.worker, 'main') AS host, f.layer, f.outcome, f.cause, f.at, f.path, s.id AS session ${sql} AND f.kind = 'tool' AND f.cause IS NOT NULL ORDER BY f.at, f.path`);
+  for (const sample of query.iterate(...params)) {
+    const { at, path, session, ...r } = sample as Pick<ErrorRow, "tool" | "host" | "layer" | "outcome" | "cause" | "session"> & { at: number; path: string };
+    const key = [r.tool, r.host, r.layer, r.outcome, r.cause].join("\0");
+    let row = rows.get(key);
+    if (!row) rows.set(key, row = { ...r, count: 0, first: at, last: at, sessions: 0, session: "", paths: new Set() });
+    row.count++;
+    row.last = at;
+    row.session = String(session ?? "");
+    row.paths.add(path);
+  }
+  const all = [...rows.values()].map(({ paths, ...row }) => ({ ...row, sessions: paths.size }))
+    .sort((a, b) => b.count - a.count || b.last - a.last || a.tool.localeCompare(b.tool) || a.host.localeCompare(b.host) || a.cause.localeCompare(b.cause));
+  const exit = (row: ErrorRow) => row.cause.startsWith("exit code ");
+  return { causes: all.filter((row) => !exit(row)).slice(0, limit), exits: all.filter(exit).slice(0, limit) };
+}
+
 export type SkillRow = { skill: string; reference: string | null; source: string; worker: string; count: number };
 export function skillStats(db: DatabaseSync, filter: Filter): SkillRow[] {
   const { sql, params } = scoped(filter);
@@ -517,6 +544,18 @@ export const formatLowUse = (rows: LowUseRow[], below: number) => rows.length ? 
           : ""
       }`),
 ].join("\n") : `No tool or namespace called fewer than ${below} times.`;
+const errorLine = (r: ErrorRow) => {
+  const when = (at: number) => new Date(at).toISOString().slice(0, 16);
+  return `  ${String(r.count).padStart(6)} ${String(r.sessions).padStart(4)}  ${r.tool} · ${r.host} · ${r.layer}${r.cause.startsWith("exit code ") ? " · " + r.outcome : ""} · ${r.cause} · ${when(r.first)} → ${when(r.last)} · ${r.session.slice(0, 8)}`;
+};
+export const formatErrors = ({ causes, exits }: Errors, label: string) => causes.length || exits.length ? [
+  `Errors by cause · ${label} · count, sessions · tool · host · layer · cause · first → last (UTC) · latest session`,
+  ...causes.map(errorLine), ...causes.length ? [] : ["  none"],
+  "", "Exit codes (a command that ran and exited nonzero; exit 1 is often no failure, as with grep):",
+  ...exits.map(errorLine), ...exits.length ? [] : ["  none"],
+  "", "A script that only passes on a failed nested call is not counted. An unrecognized cause is a keyed fingerprint: read its text in the latest session.",
+].join("\n") : "No failed tool calls in this period.";
+
 export const formatSkills = (rows: SkillRow[]) => [
   "Skill evidence · loads (including pages), autoloads and explicit invocations, not proof of use. Only recorded receipts count.",
   ...rows.map(r => [r.count, r.source, r.worker, r.skill, r.reference].filter(Boolean).join("  ")),
