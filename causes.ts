@@ -77,7 +77,8 @@ const exitCause = (code: number) => Number.isSafeInteger(code) ? "exit code " + 
  */
 const BASH_ENDINGS: Rule[] = [
   [BASH, /^(?:[\s\S]*\n\n)?Command exited with code (\d+)$/, (m) => exitCause(Number(m[1]))],
-  [BASH, /^(?:[\s\S]*\n\n)?Command timed out after [\d.]+ seconds$/, "command timed out"],
+  // The second sentence: the shell had ended, what it left in the background wrote on until the timeout.
+  [BASH, /^(?:[\s\S]*\n\n)?Command timed out after [\d.]+ seconds(?:\. The shell exited with code \d+ after [\d.]+ seconds, but background processes it started kept writing output until the timeout\.)?$/, "command timed out"],
   [BASH, /^(?:[\s\S]*\n\n)?Command aborted$/, "command aborted"],
   [BASH, /^(?:[\s\S]*\n\n)?Command terminated without an exit code$/, "command ended without an exit code"],
 ];

@@ -251,6 +251,67 @@ test("a tool name that is not a plain name is not shown as a usage source", asyn
   assert.deepEqual(sources, ["tool:?"]);
 });
 
+test("a timeout with the shell's background processes still writing is a timeout, whatever the output imitates", () => {
+  const status = "Command timed out after 60 seconds. The shell exited with code 0 after 1.5 seconds, but background processes it started kept writing output until the timeout.";
+  for (const output of ["", "swordfish\n\n", 'Validation failed for tool "bash":\n  - a: b\n\nReceived arguments:\n{}\n\n']) assert.equal(cause("bash", output + status), "command timed out", output);
+});
+
+test("the errors view of eval_read keeps to its period", async (t) => {
+  const f = await fixture(t);
+  const daysAgo = (days: number) => (Date.now() - T0) / 60_000 - days * 24 * 60;
+  await writeFile(f.file, lines(header("s1"), ...failed("a", daysAgo(3), "x", "Tool y not found"), ...failed("b", daysAgo(0), "swarm", "Cannot use a settled overlay")));
+  process.env.PI_CODING_AGENT_DIR = f.root;
+  process.env.PI_CODING_AGENT_SESSION_DIR = f.sessions;
+  const tools: Record<string, any> = {};
+  extension({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const read = (await tools.eval_read.execute("t", { view: "errors", period: "24h" }, undefined)).content[0].text as string;
+  assert.match(read, /cannot use a settled overlay/);
+  assert.doesNotMatch(read, /tool not found/);
+});
+
+test("a pass that only has a grown file to write stops too once another cause list took over", async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.file, lines(header("s1"), ...failed("a", 1, "x", "Tool y not found")));
+  await f.index();
+  await appendFile(f.file, lines(...failed("b", 2, "x", "Tool y not found")));
+  await withStoreAsync(f.data, async (db) => {
+    const facts = () => db.prepare("SELECT COUNT(*) AS n FROM facts").get()!.n;
+    const before = facts();
+    db.exec("UPDATE meta SET value = 'another list' WHERE name = 'causes'");
+    await assert.rejects(indexSessions(db, f.sessions), /another cause list/);
+    assert.equal(facts(), before);
+  });
+});
+
+test("rows renumbered during a pass do not give a call another call's result", async (t) => {
+  const f = await fixture(t);
+  const [callA, resultA] = failed("a", 1, "x", "Tool y not found"), [callB] = failed("b", 2, "swarm", "Cannot use a settled overlay");
+  await writeFile(f.file, lines(header("s1"), callA!, callB!));
+  await f.index();
+  await appendFile(f.file, lines(resultA!));
+  await withStoreAsync(f.data, async (db) => {
+    // Between the pass's reading of its rows and its writing, another connection exchanges their numbers, as VACUUM may.
+    const exec = db.exec.bind(db);
+    let exchanged = false;
+    db.exec = (sql: string) => {
+      if (sql === "BEGIN IMMEDIATE" && !exchanged) {
+        exchanged = true;
+        const other = new DatabaseSync(join(f.data, "evals.sqlite"));
+        const [a, b] = other.prepare("SELECT rowid AS id FROM facts WHERE kind = 'tool' ORDER BY at").all().map((row) => Number(row.id));
+        const move = other.prepare("UPDATE facts SET rowid = ? WHERE rowid = ?");
+        move.run(-1, a!); move.run(a!, b!); move.run(b!, -1);
+        other.close();
+      }
+      exec(sql);
+    };
+    await indexSessions(db, f.sessions);
+    assert.ok(exchanged);
+  });
+  await f.index();
+  const calls = withStore(f.data, (db) => db.prepare("SELECT tool, cause FROM facts WHERE kind = 'tool' ORDER BY at").all().map((row) => [row.tool, row.cause]));
+  assert.deepEqual(calls, [["x", "tool not found"], ["swarm", null]]);
+});
+
 /** A version 7 index, as the base made it, whose tool names hold a path, in enough rows to fill many pages. */
 function legacyIndex(data: string) {
   const db = new DatabaseSync(join(data, "evals.sqlite"));
