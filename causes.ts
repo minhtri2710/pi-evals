@@ -86,6 +86,8 @@ const BASH_ENDINGS: Rule[] = [
 const BASH_RULES: Rule[] = [
   [BASH, /^Invalid timeout: [^\n]*$/, "invalid timeout"],
   [BASH, /^Working directory does not exist: [^\n]*\nCannot execute [^\n]*$/, "working directory does not exist"],
+  // A worker's script gets the status before the output too, so it outlasts the cut. A whole such text ends with it.
+  [BASH, /^(?=[\s\S]{495,}\.\.\.$)Command timed out after [\d.]+ seconds\n/, "command timed out"],
   // Code Mode keeps 500 characters of a nested error: with no receipt, how a long output ended is lost.
   [BASH, /^[\s\S]{495,}\.\.\.$/, "output cut before the exit status"],
 ];

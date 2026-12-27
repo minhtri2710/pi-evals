@@ -216,6 +216,8 @@ test("an apostrophe after a letter and a bare file name do not split an unlisted
 test("very long messages take linear time", () => {
   const start = performance.now();
   errorMessage("codemode", "Script failed\nScript error:\n" + "\n".repeat(200_000) + "x");
+  for (const end of ["", "...", "x"]) cause("bash", "Command timed out after 2 seconds\n" + "\n".repeat(200_000) + end);
+  cause("bash", "Command timed out after " + "1".repeat(200_000) + "...");
   assert.ok(performance.now() - start < 2000);
 });
 
@@ -254,6 +256,26 @@ test("a tool name that is not a plain name is not shown as a usage source", asyn
 test("a timeout with the shell's background processes still writing is a timeout, whatever the output imitates", () => {
   const status = "Command timed out after 60 seconds. The shell exited with code 0 after 1.5 seconds, but background processes it started kept writing output until the timeout.";
   for (const output of ["", "swordfish\n\n", 'Validation failed for tool "bash":\n  - a: b\n\nReceived arguments:\n{}\n\n']) assert.equal(cause("bash", output + status), "command timed out", output);
+});
+
+/** What a worker's script gets when its bash call times out: the status, what there is to say, the status. */
+const scriptTimeout = (between: string, seconds = "2") => `Command timed out after ${seconds} seconds\n${between}\n\nCommand timed out after ${seconds} seconds`;
+const longTimeout = scriptTimeout("Full output: /Users/alice/pi-output.log\nThe end of the output (earlier output was cut):\n" + "swordfish\n".repeat(800));
+
+test("a timeout that starts with its status is a timeout, whole or cut, and an exit status still wins", async (t) => {
+  for (const message of [scriptTimeout("No output.", "0.3"), scriptTimeout("Output:\none\ntwo"), longTimeout, preview(longTimeout),
+    preview(scriptTimeout("The timeout is in seconds: 120000 was asked, the maximum of 3600 was used.\nOutput:\n" + "x".repeat(600), "3600"))])
+    assert.equal(cause("bash", message), "command timed out", message.slice(0, 80));
+  const imitation = "Command timed out after 2 seconds\nOutput:\n" + "x".repeat(600);
+  assert.equal(cause("bash", imitation + "\n\nCommand exited with code 1"), "exit code 1");
+  assert.equal(cause("bash", "Command timed out after 2 seconds\nsaid the log"), "unrecognized", "neither ended by it nor cut");
+  assert.equal(cause("bash", preview("said the log\n" + imitation)), "output cut before the exit status");
+  assert.match(cause("read", preview(imitation)), /^unrecognized #/);
+  // As indexed: the script that passes the error on adds no failure of its own.
+  const f = await fixture(t);
+  await writeFile(f.file, lines(header("s1"), ...script("a", 1, [["bash", longTimeout]], "Error: " + longTimeout)));
+  await f.index();
+  assert.deepEqual(f.seen(), ["bash | main | nested | command timed out | 1 | 1"]);
 });
 
 test("the errors view of eval_read keeps to its period", async (t) => {
