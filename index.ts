@@ -317,7 +317,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_read", label: "Evals Read", annotations: { readOnlyHint: true },
     description:
       "Read Pi analytics and eval records without spending tokens. Analytics index every session file under the" +
-        " sessions directory (it keeps numbers, names, each session's file path and folder, and causes from a fixed list; an error not on the list is kept as a keyed fingerprint of its shape, never its text); usage follows Pi's totals (assistant messages," +
+        " sessions directory (it keeps numbers, names, the program and subcommand names of bash commands, each session's file path and folder, and causes from a fixed list; an error not on the list is kept as a keyed fingerprint of its shape, never its text); usage follows Pi's totals (assistant messages," +
         " appendUsage entries such as teamwork/swarm/workflow/executor workers, tool-reported usage, compaction and" +
         " branch summaries), and an entry a fork copied is counted once. Views: summary, tools (group by" +
         " tool/model/extension/worker), errors (by cause), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs," +

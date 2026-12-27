@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { fingerprint, type Fingerprint } from "./causes.ts";
+import { CAUSES_HASH, fingerprint, type Fingerprint } from "./causes.ts";
 import { toolEvidence, toolName, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
 import { transaction } from "./store.ts";
 
@@ -159,17 +159,23 @@ class Raced extends Error {}
  * Brings the index up to date with the session files under `root`: a file whose size, mtime and worker stores are unchanged
  * is skipped; one that only grew past its last parsed line has just the new lines parsed; any other change is parsed again
  * whole; and the rows of a file that is gone are removed. Each file is one transaction, so a cancelled or failed pass keeps
- * what it finished and the next pass continues.
+ * what it finished and the next pass continues. A pass stops, writing no more, once another process has made the index
+ * anew for another cause list.
  */
 export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<IndexResult> {
   const { files, stores } = await sessionFiles(root);
   const print = fingerprint(String(db.prepare("SELECT value FROM meta WHERE name = 'key'").get()!.value));
+  const listed = db.prepare("SELECT value FROM meta WHERE name = 'causes'");
+  const write = (fn: () => void) => transaction(db, () => {
+    if (listed.get()?.value !== CAUSES_HASH) throw new Error("Another pi-evals with another cause list took over the analytics index: /reload or restart the older Pi, then read again.");
+    fn();
+  });
   const known = new Map((db.prepare("SELECT path, id, size, mtime, workers, resume FROM sessions").all() as { path: string; id: string; size: number; mtime: number; workers: string; resume: string | null }[]).map((row) => [row.path, row]));
   const present = new Set(files);
   let removed = 0;
-  for (const path of known.keys()) if (!present.has(path)) { db.prepare("DELETE FROM sessions WHERE path = ?").run(path); removed++; }
+  for (const path of known.keys()) if (!present.has(path)) { write(() => db.prepare("DELETE FROM sessions WHERE path = ?").run(path)); removed++; }
   const load = db.prepare("SELECT rowid, key, at, kind, layer, outcome, worker, tool, provider, model FROM facts WHERE path = ? AND key = ? LIMIT 2");
-  const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, cause = ?, error = ?, duration = ?, tool = ? WHERE rowid = ?");
+  const update = db.prepare("UPDATE facts SET source = ?, outcome = ?, cause = ?, error = ?, duration = ?, tool = ? WHERE rowid = ? AND path = ? AND key = ?");
   const insert = db.prepare(
     "INSERT INTO facts (path, key, at, kind, source, provider, model, input, output, cache_read, cache_write, cost," +
       " tool, error, layer, outcome, duration, worker, skill, reference, target, command, cause) VALUES (?, ?, ?, ?, ?, ?, ?," +
@@ -221,10 +227,13 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
       return { ...found, outcome: found.outcome ?? undefined, worker: found.worker ?? undefined, provider: found.provider ?? undefined, model: found.model ?? undefined, tool: found.tool ?? undefined } as StoredFact;
     } }).catch((error) => { if (error instanceof Raced) return undefined; throw error; }) : undefined;
     try {
-      if (tail) transaction(db, () => {
+      if (tail) write(() => {
         const moved = db.prepare("UPDATE sessions SET size = ?, mtime = ?, resume = ? WHERE path = ? AND resume = ?").run(size, mtime, tail.resume && JSON.stringify(tail.resume), path, row!.resume);
         if (moved.changes !== 1) throw new Raced();
-        for (const fact of tail.touched) update.run(fact.source ?? null, fact.outcome ?? null, fact.cause ?? null, fact.error ? 1 : 0, fact.duration ?? null, fact.tool ?? null, fact.rowid);
+        for (const fact of tail.touched) {
+          const { changes } = update.run(fact.source ?? null, fact.outcome ?? null, fact.cause ?? null, fact.error ? 1 : 0, fact.duration ?? null, fact.tool ?? null, fact.rowid, path, fact.key);
+          if (changes !== 1) throw new Raced();
+        }
         insertAll(tail.facts);
       });
       else {
@@ -243,7 +252,7 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
           }
           workers.push(store);
         }
-        transaction(db, () => {
+        write(() => {
           db.prepare("DELETE FROM sessions WHERE path = ?").run(path);
           db.prepare("INSERT INTO sessions (path, id, cwd, created, size, mtime, workers, resume) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
             path,

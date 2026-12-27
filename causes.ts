@@ -60,18 +60,29 @@ const COMMON: Rule[] = [
   [ANY, /^Signal [^ \n]+ was not built by defineSignal\(\)$/, "signal was not built by defineSignal()"],
   [ANY, /^The user did not allow this command(?: now)? \([^\n]*\)\.(?: It may be allowed later; ask before retrying it\.)?$/, "not allowed by the user"],
   [ANY, /^The user denied this (?:exact )?command for the rest of this session \([^\n]*\)\. Do not retry it; ask the user how to proceed\.$/, "denied by the user for the session"],
-  [ANY, /^Nobody answered within \d+ minutes?, so this command \([^\n]*\) did not run\. [^\n]*$/, "approval not answered in time"],
+  [ANY, /^Nobody answered within \d+ minutes?, so this command \([^\n]{0,500}\) did not run\. [^\n]*$/, "approval not answered in time"],
   [ANY, /^Blocked without a UI to confirm \([^\n]*\)\.$/, "blocked without a UI to confirm"],
   [ANY, /^Tool call blocked: A person denied this command\. Do not run it again unchanged\.$/, "denied by a person"],
   [ANY, /^Orchestrator plan mode is read-only until a plan is recorded with orchestrator_plan\.$/, "plan mode is read-only until a plan is recorded"],
 ];
 
-/** bash: how the command ended. Its output is never read for a cause. */
+/** A harness message naming a tool other than bash: in a bash result, that is command output. */
+const ANOTHER_TOOL = /^(?:Validation failed for tool|Invalid arguments for tool|Tool) "(?!bash")/;
+
+const exitCause = (code: number) => Number.isSafeInteger(code) ? "exit code " + code : "exit code too large";
+
+/**
+ * bash: how the command ended, the status Pi puts after its output and a blank line. It is matched before every other
+ * rule, so output that imitates one earns nothing.
+ */
+const BASH_ENDINGS: Rule[] = [
+  [BASH, /^(?:[\s\S]*\n\n)?Command exited with code (\d+)$/, (m) => exitCause(Number(m[1]))],
+  [BASH, /^(?:[\s\S]*\n\n)?Command timed out after [\d.]+ seconds$/, "command timed out"],
+  [BASH, /^(?:[\s\S]*\n\n)?Command aborted$/, "command aborted"],
+  [BASH, /^(?:[\s\S]*\n\n)?Command terminated without an exit code$/, "command ended without an exit code"],
+];
+/** bash calls that did not get that far. */
 const BASH_RULES: Rule[] = [
-  [BASH, /^(?:[\s\S]*\n)?Command exited with code (\d+)$/, (m) => `exit code ${Number(m[1])}`],
-  [BASH, /^(?:[\s\S]*\n)?Command timed out after [\d.]+ seconds$/, "command timed out"],
-  [BASH, /^(?:[\s\S]*\n)?Command aborted$/, "command aborted"],
-  [BASH, /^(?:[\s\S]*\n)?Command terminated without an exit code$/, "command ended without an exit code"],
   [BASH, /^Invalid timeout: [^\n]*$/, "invalid timeout"],
   [BASH, /^Working directory does not exist: [^\n]*\nCannot execute [^\n]*$/, "working directory does not exist"],
   // Code Mode keeps 500 characters of a nested error: with no receipt, how a long output ended is lost.
@@ -101,7 +112,7 @@ const RULES: Rule[] = [
   [/^grep$/, /^rg: [^\n]*No such file or directory \(os error 2\)$/, "no such file or directory"],
   [/^(grep|find)$/, /^Path not found: [^\n]*$/, "no such file or directory"],
 
-  [/^orchestrator_(step|review)$/, /^Step [^\n]+ is not running(?:; the running step is "[^\n]*")?$/, "step is not running"],
+  [/^orchestrator_(step|review)$/, /^Step [^\n]{1,300} is not running(?:; the running step is "[^\n]*")?$/, "step is not running"],
   [PLANNER, /^The plan is already executing$/, "the plan is already executing"],
   [PLANNER, /^No step is running; finish the plan or replan$/, "no step is running"],
   [PLANNER, /^Cannot finish until all plan steps are reviewed$/, "plan steps are not all reviewed"],
@@ -116,13 +127,13 @@ const RULES: Rule[] = [
   [SWARM, /^post requires non-empty text$/, "post requires non-empty text"],
   [SWARM, /^task requires items$/, "task requires items"],
   [SWARM, /^items\[\d+\]\.(owner|title|group) is required for a new task$/, (m) => `a new task needs its ${m[1]}`],
-  [SWARM, /^No task [^\n]* of yours; yours: [^\n]*$/, "not a task of this worker"],
-  [SWARM, /^Task [^\n]+ cannot be done before [^\n]+$/, "task is waiting on another task"],
-  [SWARM, /^Task [^\n]+ is in group [^\n]+, which the overview would drop; move it with task first$/, "task would be dropped from the overview"],
-  [SWARM, /^Worker name [^\n]+ collides with worker [^\n]+: @group names must stay unambiguous$/, "worker name collides"],
+  [SWARM, /^No task [^\n]{0,300} of yours; yours: [^\n]*$/, "not a task of this worker"],
+  [SWARM, /^Task [^\n]{1,300} cannot be done before [^\n]+$/, "task is waiting on another task"],
+  [SWARM, /^Task [^\n]{1,300} is in group [^\n]{1,300}, which the overview would drop; move it with task first$/, "task would be dropped from the overview"],
+  [SWARM, /^Worker name [^\n]{1,300} collides with worker [^\n]{1,300}: @group names must stay unambiguous$/, "worker name collides"],
   [SWARM, /^A pass needs every check to exit 0: [\s\S]*$/, "verify pass with a failing check"],
   [SWARM, /^could not remove the check checkout [^\n]*: Command failed: [\s\S]*$/, "check checkout could not be removed"],
-  [SWARM, /^node_modules link [^\n]+ leads back into [^\n]+, a cycle$/, "node_modules link cycle"],
+  [SWARM, /^node_modules link [^\n]{1,2000} leads back into [^\n]+, a cycle$/, "node_modules link cycle"],
   [TEAM, /^post needs to and text$/, "post needs to and text"],
   [TEAM, /^No peer is running: [^\n]*$/, "no peer is running"],
   [TEAM, /^Peer [^\n]+ is done; a message reaches a peer only while it runs$/, "peer is done"],
@@ -140,7 +151,7 @@ const RULES: Rule[] = [
   [CODEMODE, /^SyntaxError: expected '\}' after template expression$/, "syntax error: unfinished template expression"],
   [CODEMODE, new RegExp(`^ReferenceError: (${GLOBALS}) is not defined$`), (m) => `${m[1]} is not defined`],
   [CODEMODE, /^ReferenceError: [^\n]+ is not defined$/, "a name is not defined"],
-  [CODEMODE, /^ReferenceError: [^\n]+ is not initialized(?:: the script declares its own [^\n]*)?$/, "a name is used before it is initialized"],
+  [CODEMODE, /^ReferenceError: [^\n]{1,300} is not initialized(?:: the script declares its own [^\n]*)?$/, "a name is used before it is initialized"],
   [CODEMODE, /^ReferenceError: could not load module '[^\n]*'$/, "a module cannot be imported"],
   [CODEMODE, /^TypeError: cannot read property '[^\n]*' of (undefined|null)$/, (m) => `cannot read a property of ${m[1]}`],
   [CODEMODE, /^TypeError: (?:[^\n]+ is )?not a function$/, "not a function"],
@@ -166,7 +177,10 @@ function scriptError(text: string) {
   if (start < 0) return undefined;
   const rest = text.slice(start + SCRIPT_ERROR.length);
   const end = Math.max(...SCRIPT_SUMMARY.map((summary) => rest.lastIndexOf(summary)));
-  return (end < 0 ? rest : rest.slice(0, end)).replace(/(?:\n\s+at [^\n]*)+$/, "");
+  const lines = (end < 0 ? rest : rest.slice(0, end)).split("\n");
+  // Line by line: a pattern anchored at the end takes quadratic time on many line breaks.
+  while (lines.length > 1 && /^\s+at /.test(lines.at(-1)!)) lines.pop();
+  return lines.join("\n");
 }
 
 /**
@@ -183,23 +197,24 @@ export function errorMessage(tool: string, text: string) {
 }
 
 /**
- * What is left of a message's first line without quoted text, paths, addresses, and every word that is long or holds a
+ * What is left of a message's first line without quoted text, paths, file names, addresses, and every word that is long or holds a
  * digit (numbers, ids, tokens): the same error with other values has the same shape.
  */
 function shapeOf(message: string) {
   const line = message.trimStart().split("\n", 1)[0]!.slice(0, 2000);
-  return line.replace(/"(?:[^"\\]|\\.)*"|'[^']*'|`[^`]*`/g, "Q").split(/\s+/)
-    .map((word) => /[/\\@]/.test(word) ? "P" : /\d/.test(word) ? "N" : word.length > 24 ? "X" : word)
+  // An apostrophe after a letter (can't) opens no quote.
+  return line.replace(/"(?:[^"\\]|\\.)*"|(?<![A-Za-z])'[^']*'|`[^`]*`/g, "Q").split(/\s+/)
+    .map((word) => /[/\\@]|\.(?:[cm]?[jt]sx?|json|jsonl|md|txt|log|ya?ml|toml|sqlite|sh|py|rs|go|html|css|env|lock|csv)\W*$/i.test(word) ? "P" : /\d/.test(word) ? "N" : word.length > 24 ? "X" : word)
     .join(" ").trim();
 }
 
 /** The cause of a call that ended "error" (message: its error text, or undefined) or "nonzero" (exit: its code). */
 export function causeOf(tool: string, outcome: "error" | "nonzero", exit: unknown, message: string | undefined, print: Fingerprint) {
-  if (outcome === "nonzero") return `exit code ${Number(exit)}`;
+  if (outcome === "nonzero") return exitCause(Number(exit));
   if (message === undefined) return "unrecognized (error cut from the output)";
   const bash = tool === "bash";
-  for (const [tools, pattern, cause] of [...COMMON, ...bash ? BASH_RULES : RULES]) {
-    const found = tools.test(tool) ? pattern.exec(message) : null;
+  for (const [tools, pattern, cause] of bash ? [...BASH_ENDINGS, ...COMMON, ...BASH_RULES] : [...COMMON, ...RULES]) {
+    const found = tools.test(tool) && !(bash && tools === ANY && ANOTHER_TOOL.test(message)) ? pattern.exec(message) : null;
     if (found) return typeof cause === "string" ? cause : cause(found);
   }
   // Command output is not even fingerprinted.

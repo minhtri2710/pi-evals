@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { errorStats, formatErrors, indexSessions, toolStats } from "./analytics.ts";
+import { errorStats, formatErrors, indexSessions, summary, toolStats } from "./analytics.ts";
 import { causeOf, errorMessage, fingerprint } from "./causes.ts";
 import extension from "./index.ts";
 import { withStore, withStoreAsync } from "./store.ts";
@@ -191,4 +191,133 @@ test("a changed cause list makes the index anew, keeping runs, trials, scores an
   });
   assert.equal((await f.index()).indexed, 1);
   assert.deepEqual(f.seen(), before, "an unknown cause keeps its name");
+});
+
+test("bash output that imitates another cause is counted by how the command ended", () => {
+  for (const head of ['Validation failed for tool "x":\n  - a: b', 'Invalid arguments for tool "x": no', 'Tool "x" is not available: no', 'Tool y not found', 'Validation failed for tool "bash":\n  - a: b\n\nReceived arguments:']) {
+    assert.equal(cause("bash", head + "\n\nCommand exited with code 2"), "exit code 2", head);
+    assert.equal(cause("bash", head + "\n\nCommand timed out after 5 seconds"), "command timed out", head);
+  }
+  assert.equal(cause("bash", 'Validation failed for tool "x":\n  - a: ' + "b".repeat(500) + "..."), "output cut before the exit status");
+  assert.equal(cause("bash", 'Validation failed for tool "bash":\n  - command: must have required properties command\n\nReceived arguments:\n{}'), "invalid arguments: command: another rule");
+  assert.equal(cause("bash", "Blocked without a UI to confirm (x)."), "blocked without a UI to confirm");
+  assert.equal(cause("bash", "the log says: Command exited with code 2"), "unrecognized");
+  assert.equal(cause("bash", "the log says:\nCommand exited with code 2"), "unrecognized", "Pi puts its status after a blank line");
+  assert.equal(cause("bash", "Command exited with code " + "9".repeat(400)), "exit code too large");
+  assert.equal(causeOf("bash", "nonzero", Infinity, undefined, print), "exit code too large");
+});
+
+test("an apostrophe after a letter and a bare file name do not split an unlisted cause", () => {
+  assert.equal(cause("x", "can't load 'one'"), cause("x", "can't load 'another thing'"));
+  assert.equal(cause("x", "cannot load notes.txt."), cause("x", "cannot load other.json"));
+  assert.notEqual(cause("x", "api.load is broken"), cause("x", "api.save is broken"));
+});
+
+test("very long messages take linear time", () => {
+  const start = performance.now();
+  errorMessage("codemode", "Script failed\nScript error:\n" + "\n".repeat(200_000) + "x");
+  assert.ok(performance.now() - start < 2000);
+});
+
+test("the same cause of another host is another row, and period and project narrow the errors view", async (t) => {
+  const f = await fixture(t);
+  const day = 24 * 60;
+  await writeFile(f.file, lines(header("s1"), ...failed("a", 1, "swarm", "Cannot use a settled overlay")));
+  await writeFile(join(f.sessions, "b.jsonl"), lines({ ...header("s2"), cwd: "/other" }, ...failed("b", 10 * day, "swarm", "Cannot use a settled overlay")));
+  const store = new DatabaseSync(join(f.sessions, "pi-teamwork-" + createHash("sha256").update("s1").digest("hex").slice(0, 24) + ".sqlite"));
+  store.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, record TEXT)");
+  store.prepare("INSERT INTO entries VALUES(1,?)").run(JSON.stringify({ id: 1, conversationId: 1, kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "w", toolName: "swarm", isError: true, content: text("Cannot use a settled overlay"), timestamp: T0 + 2 * 60_000 }] }));
+  store.close();
+  await f.index();
+  const rows = (filter: object) => withStore(f.data, (db) => errorStats(db, filter, 10).causes.map((r) => r.host + " " + r.count).sort());
+  assert.deepEqual(rows({}), ["main 2", "pi-teamwork 1"]);
+  assert.deepEqual(rows({ sinceMs: T0 + day * 60_000 }), ["main 1"]);
+  assert.deepEqual(rows({ project: "work" }), ["main 1", "pi-teamwork 1"]);
+  process.env.PI_CODING_AGENT_DIR = f.root;
+  process.env.PI_CODING_AGENT_SESSION_DIR = f.sessions;
+  const tools: Record<string, any> = {};
+  extension({ registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: () => {}, on: () => {}, getSettings: () => ({}) } as any);
+  const read = (await tools.eval_read.execute("t", { view: "errors", period: "all", project: "other" }, undefined)).content[0].text as string;
+  assert.match(read, /project ~ other/);
+  assert.match(read, /swarm · main · direct/);
+  assert.doesNotMatch(read, /pi-teamwork/);
+});
+
+test("a tool name that is not a plain name is not shown as a usage source", async (t) => {
+  const f = await fixture(t);
+  await writeFile(f.file, lines(header("s1"), ...turn("a", 1, "/Users/alice/x", { content: [], usage: { input: 1, output: 1, cost: { total: 0.1 } } })));
+  await f.index();
+  const sources = withStore(f.data, (db) => db.prepare("SELECT source FROM facts WHERE kind = 'tool_usage'").all().map((row) => row.source));
+  assert.deepEqual(sources, ["tool:?"]);
+});
+
+/** A version 7 index, as the base made it, whose tool names hold a path, in enough rows to fill many pages. */
+function legacyIndex(data: string) {
+  const db = new DatabaseSync(join(data, "evals.sqlite"));
+  db.exec("PRAGMA journal_mode=WAL;" +
+    "CREATE TABLE sessions (path TEXT PRIMARY KEY, id TEXT, cwd TEXT, created INTEGER, size INTEGER NOT NULL, mtime INTEGER NOT NULL, workers TEXT NOT NULL, resume TEXT);" +
+    "CREATE TABLE facts (path TEXT NOT NULL REFERENCES sessions(path) ON DELETE CASCADE, key TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT, provider TEXT, model TEXT, input INTEGER, output INTEGER, cache_read INTEGER, cache_write INTEGER, cost REAL, tool TEXT, error INTEGER, layer TEXT, outcome TEXT, duration REAL, worker TEXT, skill TEXT, reference TEXT, target TEXT, command TEXT);" +
+    "INSERT INTO sessions VALUES ('/s.jsonl', 'sid', '/cwd', 1, 10, 10, '[]', NULL); PRAGMA user_version = 7;");
+  const add = db.prepare("INSERT INTO facts (path, key, at, kind, tool) VALUES ('/s.jsonl', ?, 1, 'tool', '/Users/swordfish/notes')");
+  db.exec("BEGIN");
+  for (let i = 0; i < 2000; i++) add.run("k" + i);
+  db.exec("COMMIT");
+  return db;
+}
+const holding = async (data: string) => {
+  const found: string[] = [];
+  for (const name of await readdir(data)) if (/^evals\.sqlite(-wal)?$/.test(name) && (await readFile(join(data, name))).includes("swordfish")) found.push(name);
+  return found;
+};
+
+test("an upgrade leaves nothing of the old index in the file or the WAL, also beside an open connection, and indexes", async (t) => {
+  const f = await fixture(t);
+  await mkdir(f.data);
+  const other = legacyIndex(f.data);
+  assert.notDeepEqual(await holding(f.data), []);
+  withStore(f.data, () => {});
+  assert.deepEqual(await holding(f.data), []);
+  other.close();
+  assert.deepEqual(await holding(f.data), []);
+  await writeFile(f.file, lines(header("s1"), ...failed("a", 1, "x", "Tool y not found")));
+  await f.index();
+  assert.deepEqual(f.seen(), ["x | main | direct | tool not found | 1 | 1"]);
+});
+
+test("an upgrade beside a reader does not fail, and a later open finishes the clean-up", async (t) => {
+  const f = await fixture(t);
+  await mkdir(f.data);
+  const reader = legacyIndex(f.data);
+  reader.exec("BEGIN");
+  reader.prepare("SELECT COUNT(*) FROM facts").get();
+  withStore(f.data, () => {});
+  reader.exec("COMMIT");
+  withStore(f.data, () => {});
+  assert.deepEqual(await holding(f.data), []);
+  // A writer holds the database while the clean-up is still to do.
+  reader.exec("INSERT INTO meta VALUES ('scrub', ''); BEGIN IMMEDIATE");
+  const pending = () => withStore(f.data, (db) => db.prepare("SELECT COUNT(*) AS n FROM meta WHERE name = 'scrub'").get()!.n);
+  assert.equal(pending(), 1);
+  reader.exec("COMMIT");
+  assert.equal(pending(), 0);
+  reader.close();
+});
+
+test("a pass stops writing once the index was made anew for another cause list", async (t) => {
+  const f = await fixture(t);
+  for (let i = 10; i < 35; i++) await writeFile(join(f.sessions, i + ".jsonl"), lines(header("s" + i), ...failed("c" + i, i, "x", "Tool y not found")));
+  const facts = () => withStore(f.data, (db) => Number(db.prepare("SELECT COUNT(*) AS n FROM facts").get()!.n));
+  let written = 0;
+  await assert.rejects(withStoreAsync(f.data, (db) => indexSessions(db, f.sessions, undefined, () => {
+    if (written) return;
+    written = Number(db.prepare("SELECT COUNT(*) AS n FROM facts").get()!.n);
+    const other = new DatabaseSync(join(f.data, "evals.sqlite"));
+    other.exec("UPDATE meta SET value = 'another list' WHERE name = 'causes'");
+    other.close();
+  })), /another cause list/);
+  assert.ok(written > 0 && written < 25);
+  const other = new DatabaseSync(join(f.data, "evals.sqlite"));
+  assert.equal(Number(other.prepare("SELECT COUNT(*) AS n FROM facts").get()!.n), written);
+  other.close();
+  assert.equal(facts(), 0, "the next open makes the index anew");
 });

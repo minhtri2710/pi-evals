@@ -45,14 +45,31 @@ function open(dir: string) {
       // A changed cause list: the index is made anew from the session files.
       if (causes() !== CAUSES_HASH) db.exec("DELETE FROM sessions");
       db.prepare("INSERT OR REPLACE INTO meta VALUES ('causes', ?)").run(CAUSES_HASH);
+      // What the dropped tables held stays in free pages until the file is rewritten.
+      if (found < 8) db.exec("INSERT OR REPLACE INTO meta VALUES ('scrub', '')");
       db.prepare("INSERT OR IGNORE INTO meta VALUES ('key', ?)").run(randomBytes(32).toString("hex"));
       const cols = new Set((db.prepare("PRAGMA table_info(trials)").all() as { name: string }[]).map((col) => col.name));
       if (!cols.has("mode")) db.exec("ALTER TABLE trials ADD COLUMN mode TEXT");
       if (!cols.has("metrics")) db.exec("ALTER TABLE trials ADD COLUMN metrics TEXT");
       db.exec("PRAGMA user_version=8");
     });
+    if (db.prepare("SELECT 1 FROM meta WHERE name = 'scrub'").get()) scrub(db);
     return db;
   } catch (error) { db.close(); throw error; }
+}
+
+/**
+ * Rewrites the file and empties the WAL, so that nothing of an index that was dropped stays in them. While another
+ * connection is in the way, the next open tries again.
+ */
+function scrub(db: DatabaseSync) {
+  try {
+    db.exec("VACUUM");
+    if (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()!.busy === 0) db.exec("DELETE FROM meta WHERE name = 'scrub'");
+  } catch (error) {
+    const code = (error as { errcode?: number }).errcode ?? 0;
+    if ((code & 0xff) !== 5 && (code & 0xff) !== 6) throw error;
+  }
 }
 
 /** Opens the database in `dir`, runs `fn` with it, and closes it: each operation holds it only while it runs. */
