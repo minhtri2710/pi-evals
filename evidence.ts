@@ -321,11 +321,15 @@ export function toolEvidence(facts: Fact[], print: Fingerprint, worker?: string,
   return Object.assign(observe, { save, touched: () => [...touched] });
 }
 
+/** Where the workers of session `id` keep their stores: beside its file `path`. */
+export function workerStores(path: string, id: string) {
+  const hash = createHash("sha256").update(id).digest("hex").slice(0, 24);
+  return ["pi-orchestrator", "pi-teamwork", "pi-swarm", "pi-workflow"].map(worker => ({ worker, file: join(dirname(path), worker + "-" + hash + ".sqlite") }));
+}
+
 /** Worker usage already arrives via appendUsage. Only index tool evidence from matching durable sessions. */
 export function workerPaths(path: string, id: string, files: Map<string, string>) {
-  const hash = createHash("sha256").update(id).digest("hex").slice(0, 24);
-  return ["pi-orchestrator", "pi-teamwork", "pi-swarm", "pi-workflow"].flatMap(worker => {
-    const file = join(dirname(path), worker + "-" + hash + ".sqlite");
+  return workerStores(path, id).flatMap(({ worker, file }) => {
     return files.has(file) ? [{ worker, file, stamp: files.get(file) + ":" + files.get(file + "-wal") }] : [];
   });
 }

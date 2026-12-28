@@ -398,7 +398,7 @@ export default function (pi: ExtensionAPI) {
     } catch (error) { ctx.ui.notify(message(error), "error"); }
   } });
   pi.on("session_start", (event, ctx) => {
-    current = { dir: ctx.sessionManager.getSessionDir(), file: ctx.sessionManager.getSessionFile() };
+    current = { id: ctx.sessionManager.getSessionId(), dir: ctx.sessionManager.getSessionDir(), file: ctx.sessionManager.getSessionFile() };
     if (event.reason !== "reload") return;
     clearTimeout(reloaded.orphaned);
     const waiting = reloaded.waiting ?? [];

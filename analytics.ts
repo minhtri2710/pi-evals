@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CAUSES_HASH, fingerprint, type Fingerprint } from "./causes.ts";
-import { toolEvidence, toolName, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
+import { toolEvidence, toolName, workerFacts, workerPaths, workerStores, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
 import { transaction } from "./store.ts";
 
 export type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
@@ -77,30 +77,55 @@ const isEntry = (value: unknown): value is RawEntry & { type: string } =>
 type Header = { type: "session"; id?: unknown; cwd?: unknown; timestamp?: unknown };
 const isHeader = (value: unknown): value is Header => typeof value === "object" && value !== null && "type" in value && value.type === "session";
 
-/** Where Pi stores the running session: its session folder, and its file, which one opened by path has elsewhere. */
-export type CurrentSession = { dir: string; file: string | undefined };
+/** The running session: its id, its session folder, and its file, which one opened by path has elsewhere. */
+export type CurrentSession = { id: string; dir: string; file: string | undefined };
 
 /** Every *.jsonl file under `root`, without following symlinks. */
 async function sessionFiles(root: string, current?: CurrentSession) {
   const out: string[] = [], stores = new Map<string, string>();
-  const walk = async (dir: string, deeper = true, only?: string) => {
+  const stamp = async (path: string) => {
+    const stat = await lstat(path).catch(() => undefined);
+    if (stat?.isFile()) stores.set(path, stat.size + ":" + stat.mtimeMs);
+  };
+  const walk = async (dir: string, found = out, deeper = true) => {
     let items;
     try { items = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     for (const item of items) {
       const path = join(dir, item.name);
-      if (item.isDirectory()) { if (deeper) await walk(path); }
-      else if (item.isFile() && item.name.endsWith(".jsonl")) { if (!only || item.name === only) out.push(path); }
-      else if (item.isFile() && /^pi-(orchestrator|teamwork|swarm|workflow)-[0-9a-f]{24}\.sqlite(-wal)?$/.test(item.name)) {
-        const stat = await lstat(path).catch(() => undefined);
-        if (stat?.isFile()) stores.set(path, stat.size + ":" + stat.mtimeMs);
-      }
+      if (item.isDirectory()) { if (deeper) await walk(path, found); }
+      else if (item.isFile() && item.name.endsWith(".jsonl")) found.push(path);
+      else if (item.isFile() && /^pi-(orchestrator|teamwork|swarm|workflow)-[0-9a-f]{24}\.sqlite(-wal)?$/.test(item.name)) await stamp(path);
     }
   };
   await walk(resolve(root));
-  if (current?.dir) await walk(resolve(current.dir), false);
-  // A file opened by path can lie in any folder: of its sessions only it is read.
-  if (current?.file) await walk(dirname(resolve(current.file)), false, basename(current.file));
-  return { files: [...new Set(out)].sort(), stores };
+  if (current) await addCurrent(current);
+  return { files: out.sort(), stores };
+
+  /** Adds what of the current session is not under `root`: the same file under another spelling of its path is not added. */
+  async function addCurrent({ id, dir, file }: CurrentSession) {
+    const extra: string[] = [];
+    if (dir) await walk(resolve(dir), extra, false);
+    // A file opened by path can lie in any folder, also one that cannot be listed: it and its stores are looked up by name.
+    if (file) {
+      const path = resolve(file);
+      // Only while it is there, so that the rows of a deleted file leave the index.
+      if ((await lstat(path).catch(() => undefined))?.isFile()) extra.push(path);
+      for (const store of workerStores(path, id)) for (const name of [store.file, store.file + "-wal"]) await stamp(name);
+    }
+    const named = (path: string) => basename(path).normalize().toLowerCase();
+    const listed = new Map<string, string[]>();
+    const list = (path: string) => listed.set(named(path), [...listed.get(named(path)) ?? [], path]);
+    out.forEach(list);
+    const same = async (a: string, b: string) => {
+      const [x, y] = await Promise.all([a, b].map((path) => lstat(path).catch(() => undefined)));
+      return x !== undefined && y !== undefined && x.dev === y.dev && x.ino === y.ino;
+    };
+    next: for (const path of extra) {
+      for (const other of listed.get(named(path)) ?? []) if (other === path || await same(other, path)) continue next;
+      list(path);
+      out.push(path);
+    }
+  }
 }
 
 /** Where a parse of a file stopped: after its last newline, the hash of the bytes before, and the open tool evidence there. */
@@ -167,7 +192,8 @@ class Raced extends Error {}
  * whole; and the rows of a file that is gone are removed. Each file is one transaction, so a cancelled or failed pass keeps
  * what it finished and the next pass continues. A pass stops, writing no more, once another process has made the index
  * anew for another cause list.
- * Of the `current` session its folder, read flat as Pi keeps it, and its file are read too: either may lie outside `root`.
+ * Of the `current` session its folder, read flat as Pi keeps it, and its file with its workers' stores are read too: each
+ * may lie outside `root`.
  */
 export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void, current?: CurrentSession): Promise<IndexResult> {
   const { files, stores } = await sessionFiles(root, current);

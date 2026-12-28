@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -350,6 +353,56 @@ test("the views read a current session opened from another folder, and no other 
     assert.deepEqual(await seen(custom, opened), ["custom00", "opened00", "usual000"], "the folder of --session-dir stays");
     assert.deepEqual(await seen(custom, join(custom, "unwritten.jsonl")), ["custom00", "usual000"], "a new session has no file yet");
     assert.deepEqual(await seen(sessions, join(sessions, "usual000.jsonl")), ["usual000"]);
+  } finally { await e.done(); }
+});
+
+/** A session file of one request, named `name` in `dir`. */
+async function sessionFile(dir: string, name: string, id: string) {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, name), JSON.stringify({ type: "session", id, cwd: "/work", timestamp: "2026-12-02T00:00:00Z" }) + "\n" +
+    JSON.stringify({ type: "message", id, timestamp: "2026-12-02T00:00:00Z", message: { role: "assistant", provider: "p", model: "m", content: [], usage: { input: 10 } } }) + "\n");
+  return join(dir, name);
+}
+/** Makes `file` the current session, reads a view and answers with the indexed session files. */
+async function indexed(e: Awaited<ReturnType<typeof load>>, id: string, file: string) {
+  Object.assign(e.ctx.sessionManager, { getSessionId: () => id, getSessionDir: () => join(e.agentDir, "sessions", "--work--"), getSessionFile: () => file });
+  await e.handlers.session_start({ reason: "resume" }, e.ctx);
+  await e.tools.eval_read.execute("t", { view: "sessions", period: "all" }, undefined, undefined, e.ctx);
+  return withStore(join(e.agentDir, "evals"), (db) => (db.prepare("SELECT path FROM sessions ORDER BY path").all() as { path: string }[]).map((row) => row.path));
+}
+
+test("a current session in a folder that cannot be listed is read, with its workers' stores", async () => {
+  const e = await load({ hasUI: true });
+  const closed = join(e.agentDir, "closed");
+  try {
+    const file = await sessionFile(closed, "opened.jsonl", "opened00");
+    const store = new DatabaseSync(join(closed, "pi-swarm-" + createHash("sha256").update("opened00").digest("hex").slice(0, 24) + ".sqlite"));
+    store.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, record TEXT)");
+    store.prepare("INSERT INTO entries VALUES(1,?)").run(JSON.stringify({ id: 1, conversationId: 1, kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "w", toolName: "swarm", isError: true, content: [], timestamp: Date.parse("2026-12-02T00:00:00Z") }] }));
+    store.close();
+    await chmod(closed, 0o311);
+    assert.deepEqual(await indexed(e, "opened00", file), [file]);
+    withStore(join(e.agentDir, "evals"), (db) => assert.deepEqual(db.prepare("SELECT worker FROM facts WHERE tool = 'swarm'").all().map((row) => row.worker), ["pi-swarm"]));
+    await rm(file);
+    assert.deepEqual(await indexed(e, "opened00", file), [], "a deleted file leaves the index");
+  } finally { await chmod(closed, 0o755).catch(() => {}); await e.done(); }
+});
+
+test("the current session's file is found by the file system, not by how its path is spelled, and no link is followed", async (t) => {
+  const e = await load({ hasUI: true });
+  try {
+    const sessions = join(e.agentDir, "sessions", "--work--"), elsewhere = join(e.agentDir, "elsewhere");
+    const inside = await sessionFile(sessions, "Usual.jsonl", "usual000");
+    const bare = await sessionFile(elsewhere, "opened.log", "opened00");
+    assert.deepEqual(await indexed(e, "opened00", bare), [bare, inside], "a session file needs no .jsonl name");
+    await symlink(bare, join(elsewhere, "link.jsonl"));
+    assert.deepEqual(await indexed(e, "opened00", join(elsewhere, "link.jsonl")), [inside]);
+    const typed = join(elsewhere, "OPENED.LOG");
+    if (!existsSync(typed)) return t.diagnostic("a case-sensitive disk has one spelling of a path");
+    assert.deepEqual(await indexed(e, "opened00", typed), [typed, inside]);
+    assert.deepEqual(await indexed(e, "usual000", join(sessions, "usual.jsonl")), [inside], "one file is one session");
+    const accented = await sessionFile(sessions, "caf\u00e9.jsonl", "accent00");
+    assert.deepEqual(await indexed(e, "accent00", join(sessions, "cafe\u0301.jsonl")), [inside, accented], "in either Unicode form");
   } finally { await e.done(); }
 });
 
