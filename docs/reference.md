@@ -101,7 +101,7 @@ Before the host runs git on a trial's clone for the diff summary, it removes eve
 
 In the teamwork and swarm modes the whole session runs in one VM without network: Pi, the mode's extension, its workers, and the git commands and checks they run. That VM also sees, read-only, the packages of pi-evals, Pi and the extension. It works on its own copy of the git metadata. Your keys stay on your computer: the VM asks for each model request, and pi-evals makes it, only for the config's `model` and `verifierModel`, and counts it toward the budget. The VM gets up to 4 GB of memory.
 
-The checks decide whether a trial passed, and they run outside that VM's reach. The turn count, tool counts, worker metrics and the transcript a judge reads come from the session itself, so an extension you do not trust could falsify them, and with them the turn limit; the budget and the time limit hold either way.
+The checks decide whether a trial passed, and they run outside that VM's reach. The turn count, tool counts, worker metrics and the transcript a judge reads come from the session itself, so an extension you do not trust could falsify them, and with them the turn limit; the budget and the time limit hold either way. A session in such a VM that does not end when it is stopped, at the time limit or otherwise, is killed 20 seconds later; no model request is made for it in that time.
 
 Where a VM cannot start, a run is refused before anything runs or is spent.
 
