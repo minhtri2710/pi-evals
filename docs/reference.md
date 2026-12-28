@@ -71,7 +71,7 @@ The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidd
 
 ## Which sessions are read
 
-The views read the session files under the sessions folder (`PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` setting, else `sessions` in the agent dir), and those in the folder of the current session, which `--session-dir` can put elsewhere. Sessions stored in any other folder are not seen, and what was indexed from it leaves the index at the next read without it.
+The views read the session files under the sessions folder (`PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` setting, else `sessions` in the agent dir), those in the folder of the current session, which `--session-dir` can put elsewhere, and the current session's own file, which `--session <path>` can open from any folder (no other session file of that folder is read). Other sessions outside these are not seen, and what was indexed from them leaves the index at the next read without them.
 
 ## Errors by cause
 

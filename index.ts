@@ -5,7 +5,7 @@ import { StringEnum, type Api, type Model } from "@earendil-works/pi-ai";
 import { formatSize, type ExtensionAPI, type ExtensionContext, getAgentDir, ModelRuntime, parseSessionEntries, SessionManager, truncateHead, type UsageRecord } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
-import { errorStats, formatErrors, formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter } from "./analytics.ts";
+import { errorStats, formatErrors, formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter, type CurrentSession } from "./analytics.ts";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
 import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
@@ -143,11 +143,11 @@ export default function (pi: ExtensionAPI) {
   observeTools(pi);
   /** Indexes new and changed session files, then answers `fn` from the index. One pass runs at a time per process. */
   let indexing: Promise<unknown> = Promise.resolve();
-  /** The current session's folder, which --session-dir puts outside the sessions folder. */
-  let own: string | undefined;
+  /** Where the current session is stored, which --session-dir or opening it by path puts outside the sessions folder. */
+  let current: CurrentSession | undefined;
   async function withIndex<T>(signal: AbortSignal | undefined, fn: (db: import("node:sqlite").DatabaseSync) => T): Promise<T> {
     const root = sessionsRoot(pi.getSettings() as { sessionDir?: unknown });
-    const pass = indexing.catch(() => {}).then(() => withStoreAsync(evalsDir(), (db) => indexSessions(db, root, signal, undefined, own)));
+    const pass = indexing.catch(() => {}).then(() => withStoreAsync(evalsDir(), (db) => indexSessions(db, root, signal, undefined, current)));
     indexing = pass;
     await pass;
     return withStore(evalsDir(), fn);
@@ -398,7 +398,7 @@ export default function (pi: ExtensionAPI) {
     } catch (error) { ctx.ui.notify(message(error), "error"); }
   } });
   pi.on("session_start", (event, ctx) => {
-    own = ctx.sessionManager.getSessionDir();
+    current = { dir: ctx.sessionManager.getSessionDir(), file: ctx.sessionManager.getSessionFile() };
     if (event.reason !== "reload") return;
     clearTimeout(reloaded.orphaned);
     const waiting = reloaded.waiting ?? [];

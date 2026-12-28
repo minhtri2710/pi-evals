@@ -35,7 +35,7 @@ async function load(options: { hasUI: boolean; confirm?: boolean }) {
   const pi = { registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (event: string, handler: any) => { handlers[event] = handler; }, appendUsage: (record: any) => usage.push(record), getSettings: () => ({}) } as any;
   extension(pi);
   const branch = [{ role: "user", content: "fix the bug" }, { role: "assistant", content: [{ type: "text", text: "fixed" }] }];
-  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", getSessionDir: () => "", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: (text: string) => notes.push(text), setStatus: () => {} } } as any;
+  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", getSessionDir: () => "", getSessionFile: () => undefined as string | undefined, buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: (text: string) => notes.push(text), setStatus: () => {} } } as any;
   return { agentDir, faux, pi, tools, commands, handlers, usage, confirms, notes, ctx, done: () => rm(agentDir, { recursive: true, force: true }) };
 }
 
@@ -323,6 +323,33 @@ test("the views also read the folder the current session is stored in, as with -
     };
     assert.deepEqual(await seen(custom), ["usual000", "custom00"]);
     assert.deepEqual(await seen(sessions), ["usual000"], "a session in its usual place adds no folder");
+  } finally { await e.done(); }
+});
+
+test("the views read a current session opened from another folder, and no other file there", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const sessions = join(e.agentDir, "sessions", "--work--"), custom = join(e.agentDir, "custom"), elsewhere = join(e.agentDir, "elsewhere");
+    const store = async (dir: string, id: string) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, id + ".jsonl"), JSON.stringify({ type: "session", id, cwd: "/work", timestamp: "2026-12-02T00:00:00Z" }) + "\n" +
+        JSON.stringify({ type: "message", id, timestamp: "2026-12-02T00:00:00Z", message: { role: "assistant", provider: "p", model: "m", content: [], usage: { input: 10 } } }) + "\n");
+    };
+    await store(sessions, "usual000");
+    await store(custom, "custom00");
+    await store(elsewhere, "opened00");
+    await store(elsewhere, "beside00");
+    const seen = async (dir: string, file: string) => {
+      Object.assign(e.ctx.sessionManager, { getSessionDir: () => dir, getSessionFile: () => file });
+      await e.handlers.session_start({ reason: "resume" }, e.ctx);
+      const text = (await e.tools.eval_read.execute("t", { view: "sessions", period: "all" }, undefined, undefined, e.ctx)).content[0].text;
+      return ["usual000", "custom00", "opened00", "beside00"].filter((id) => text.includes(id)).sort();
+    };
+    const opened = join(elsewhere, "opened00.jsonl");
+    assert.deepEqual(await seen(sessions, opened), ["opened00", "usual000"]);
+    assert.deepEqual(await seen(custom, opened), ["custom00", "opened00", "usual000"], "the folder of --session-dir stays");
+    assert.deepEqual(await seen(custom, join(custom, "unwritten.jsonl")), ["custom00", "usual000"], "a new session has no file yet");
+    assert.deepEqual(await seen(sessions, join(sessions, "usual000.jsonl")), ["usual000"]);
   } finally { await e.done(); }
 });
 
