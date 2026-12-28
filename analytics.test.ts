@@ -156,6 +156,20 @@ test("pi-evals-tools takes the sessions folder from the user's settings, never f
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
+test("pi-evals-tools names the file whose sessionDir setting is not a string", async () => {
+  const f = await fixture();
+  try {
+    const agent = join(f.root, "agent");
+    await mkdir(agent, { recursive: true });
+    await writeFile(join(agent, "settings.json"), JSON.stringify({ sessionDir: 5 }));
+    const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agent };
+    delete env.PI_CODING_AGENT_SESSION_DIR;
+    const report = (extra: NodeJS.ProcessEnv) => promisify(execFile)(process.execPath, [join(import.meta.dirname, "tools-report.ts")], { cwd: f.root, env: { ...env, ...extra } });
+    await assert.rejects(report({}), (error: any) => error.code === 2 && error.stderr.startsWith(`sessionDir in ${join(agent, "settings.json")} must be a string\n`));
+    await report({ PI_CODING_AGENT_SESSION_DIR: f.sessions }); // which wins over the setting, as in Pi
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
 test("command shapes keep program and subcommand names, never arguments, quoted text or heredoc bodies", () => {
   assert.deepEqual(commandShapes("cd /secret/dir && TOKEN=secret git diff --stat HEAD; sed -n 1,5p secret.ts | head -3"), ["git diff", "sed", "head"]);
   assert.deepEqual(commandShapes("cat > /tmp/x <<'END'\nrm -rf secret\nEND\nnpx tsc -p . 2>&1; echo \"$(curl https://secret)\" # secret"), ["cat", "npx tsc", "echo"]);

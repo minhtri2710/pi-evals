@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { usePiModules } from "@minhtri2710/pi-durable-shared/pi-modules";
 import type { Group } from "./analytics.ts";
@@ -39,12 +40,15 @@ try {
   const names = values.tools === undefined ? undefined : values.tools.split(",").map((name) => name.trim());
   if (names && (!names.length || names.some((name) => !name))) throw new Error("--tools must be a comma-separated list of tool names");
   usePiModules();
-  const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const { getAgentDir, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   const { commandStats, formatCommands, formatLowUse, formatTools, indexSessions, lowUseTools, toolStats } = await import("./analytics.ts");
   const { evalsDir, periodFilter, sessionsRoot } = await import("./index.ts");
   const { withStore, withStoreAsync } = await import("./store.ts");
   const filter = periodFilter(values.period, undefined);
-  const root = sessionsRoot({ sessionDir: SettingsManager.create(process.cwd(), undefined, { projectTrusted: false }).getSessionDir() });
+  const settings = SettingsManager.create(process.cwd(), undefined, { projectTrusted: false });
+  const setting: unknown = settings.getGlobalSettings().sessionDir;
+  if (setting && typeof setting !== "string" && !process.env.PI_CODING_AGENT_SESSION_DIR) throw new Error(`sessionDir in ${join(getAgentDir(), "settings.json")} must be a string`);
+  const root = sessionsRoot({ sessionDir: typeof setting === "string" ? settings.getSessionDir() : undefined });
   await withStoreAsync(evalsDir(), (db) => indexSessions(db, root, controller.signal));
   const wanted = names && new Set(names), keep = (tool: string) => !wanted || wanted.has(tool);
   const { rows, commands, lowUse } = withStore(evalsDir(), (db) => ({
