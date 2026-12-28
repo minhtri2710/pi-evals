@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CAUSES_HASH, fingerprint, type Fingerprint } from "./causes.ts";
 import { toolEvidence, toolName, workerFacts, workerPaths, type EvidenceState, type Outcome, type RawEntry } from "./evidence.ts";
@@ -78,14 +78,14 @@ type Header = { type: "session"; id?: unknown; cwd?: unknown; timestamp?: unknow
 const isHeader = (value: unknown): value is Header => typeof value === "object" && value !== null && "type" in value && value.type === "session";
 
 /** Every *.jsonl file under `root`, without following symlinks. */
-async function sessionFiles(root: string) {
+async function sessionFiles(root: string, own?: string) {
   const out: string[] = [], stores = new Map<string, string>();
-  const walk = async (dir: string) => {
+  const walk = async (dir: string, deeper = true) => {
     let items;
     try { items = await readdir(dir, { withFileTypes: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     for (const item of items) {
       const path = join(dir, item.name);
-      if (item.isDirectory()) await walk(path);
+      if (item.isDirectory()) { if (deeper) await walk(path); }
       else if (item.isFile() && item.name.endsWith(".jsonl")) out.push(path);
       else if (item.isFile() && /^pi-(orchestrator|teamwork|swarm|workflow)-[0-9a-f]{24}\.sqlite(-wal)?$/.test(item.name)) {
         const stat = await lstat(path).catch(() => undefined);
@@ -93,8 +93,9 @@ async function sessionFiles(root: string) {
       }
     }
   };
-  await walk(root);
-  return { files: out.sort(), stores };
+  await walk(resolve(root));
+  if (own) await walk(resolve(own), false);
+  return { files: [...new Set(out)].sort(), stores };
 }
 
 /** Where a parse of a file stopped: after its last newline, the hash of the bytes before, and the open tool evidence there. */
@@ -161,9 +162,10 @@ class Raced extends Error {}
  * whole; and the rows of a file that is gone are removed. Each file is one transaction, so a cancelled or failed pass keeps
  * what it finished and the next pass continues. A pass stops, writing no more, once another process has made the index
  * anew for another cause list.
+ * `own` is the current session's folder, read flat as Pi keeps it: with --session-dir it lies outside `root`.
  */
-export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<IndexResult> {
-  const { files, stores } = await sessionFiles(root);
+export async function indexSessions(db: DatabaseSync, root: string, signal?: AbortSignal, onProgress?: (done: number, total: number) => void, own?: string): Promise<IndexResult> {
+  const { files, stores } = await sessionFiles(root, own);
   const print = fingerprint(String(db.prepare("SELECT value FROM meta WHERE name = 'key'").get()!.value));
   const listed = db.prepare("SELECT value FROM meta WHERE name = 'causes'");
   const write = (fn: () => void) => transaction(db, () => {

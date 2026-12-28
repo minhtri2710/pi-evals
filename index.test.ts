@@ -35,7 +35,7 @@ async function load(options: { hasUI: boolean; confirm?: boolean }) {
   const pi = { registerTool: (tool: any) => { tools[tool.name] = tool; }, registerCommand: (name: string, command: any) => { commands[name] = command; }, on: (event: string, handler: any) => { handlers[event] = handler; }, appendUsage: (record: any) => usage.push(record), getSettings: () => ({}) } as any;
   extension(pi);
   const branch = [{ role: "user", content: "fix the bug" }, { role: "assistant", content: [{ type: "text", text: "fixed" }] }];
-  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: (text: string) => notes.push(text), setStatus: () => {} } } as any;
+  const ctx = { hasUI: options.hasUI, cwd: agentDir, model: faux.getModel(), modelRegistry: registry, sessionManager: { getSessionId: () => "current", getSessionDir: () => "", buildSessionProjection: () => ({ messages: branch }) }, ui: { confirm: async (title: string) => { confirms.push(title); return options.confirm ?? true; }, notify: (text: string) => notes.push(text), setStatus: () => {} } } as any;
   return { agentDir, faux, pi, tools, commands, handlers, usage, confirms, notes, ctx, done: () => rm(agentDir, { recursive: true, force: true }) };
 }
 
@@ -185,7 +185,7 @@ test("a benchmark a /reload outlived records its usage and result through the in
     await until(() => !activeRuns().length);
     const usage: any[] = [], notes: string[] = [];
     extension({ ...e.pi, appendUsage: (record: any) => usage.push(record) });
-    await e.handlers.session_start({ reason: "reload" }, { ui: { ...ui, notify: (text: string) => notes.push(text) } });
+    await e.handlers.session_start({ reason: "reload" }, { sessionManager: e.ctx.sessionManager, ui: { ...ui, notify: (text: string) => notes.push(text) } });
     await until(() => notes.length > 0);
     assert.deepEqual(usage.map((record) => record.kind), ["eval-benchmark"]);
     assert.match(notes[0]!, /· done ·/);
@@ -299,6 +299,30 @@ test("approve forwards the abort signal to ctx.ui.confirm", async () => {
     await assert.rejects(e.tools.eval_score.execute("t", { scorers: ["q"] }, controller.signal, undefined, e.ctx), /cancelled by caller/);
     assert.equal(seenSignal, controller.signal);
     assert.equal(e.faux.state.callCount, 0);
+  } finally { await e.done(); }
+});
+
+test("the views also read the folder the current session is stored in, as with --session-dir", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    const sessions = join(e.agentDir, "sessions", "--work--"), custom = join(e.agentDir, "custom");
+    const store = async (dir: string, id: string) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, id + ".jsonl"), JSON.stringify({ type: "session", id, cwd: "/work", timestamp: "2026-12-02T00:00:00Z" }) + "\n" +
+        JSON.stringify({ type: "message", id, timestamp: "2026-12-02T00:00:00Z", message: { role: "assistant", provider: "p", model: "m", content: [], usage: { input: 10 } } }) + "\n");
+    };
+    await store(sessions, "usual000");
+    await store(custom, "custom00");
+    // Pi keeps a session folder flat: what lies deeper in a folder given on the command line is none of its sessions.
+    await store(join(custom, "deeper"), "deeper00");
+    const seen = async (dir: string) => {
+      e.ctx.sessionManager.getSessionDir = () => dir;
+      await e.handlers.session_start({ reason: "startup" }, e.ctx);
+      const text = (await e.tools.eval_read.execute("t", { view: "sessions", period: "all" }, undefined, undefined, e.ctx)).content[0].text;
+      return ["usual000", "custom00", "deeper00"].filter((id) => text.includes(id));
+    };
+    assert.deepEqual(await seen(custom), ["usual000", "custom00"]);
+    assert.deepEqual(await seen(sessions), ["usual000"], "a session in its usual place adds no folder");
   } finally { await e.done(); }
 });
 

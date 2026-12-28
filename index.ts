@@ -143,9 +143,11 @@ export default function (pi: ExtensionAPI) {
   observeTools(pi);
   /** Indexes new and changed session files, then answers `fn` from the index. One pass runs at a time per process. */
   let indexing: Promise<unknown> = Promise.resolve();
+  /** The current session's folder, which --session-dir puts outside the sessions folder. */
+  let own: string | undefined;
   async function withIndex<T>(signal: AbortSignal | undefined, fn: (db: import("node:sqlite").DatabaseSync) => T): Promise<T> {
     const root = sessionsRoot(pi.getSettings() as { sessionDir?: unknown });
-    const pass = indexing.catch(() => {}).then(() => withStoreAsync(evalsDir(), (db) => indexSessions(db, root, signal)));
+    const pass = indexing.catch(() => {}).then(() => withStoreAsync(evalsDir(), (db) => indexSessions(db, root, signal, undefined, own)));
     indexing = pass;
     await pass;
     return withStore(evalsDir(), fn);
@@ -396,6 +398,7 @@ export default function (pi: ExtensionAPI) {
     } catch (error) { ctx.ui.notify(message(error), "error"); }
   } });
   pi.on("session_start", (event, ctx) => {
+    own = ctx.sessionManager.getSessionDir();
     if (event.reason !== "reload") return;
     clearTimeout(reloaded.orphaned);
     const waiting = reloaded.waiting ?? [];

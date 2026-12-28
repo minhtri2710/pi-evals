@@ -69,6 +69,10 @@ The statistics also read the database files that teamwork, swarm and similar wor
 
 The usage summary (`eval_read` view `summary`, `/evals summary`) counts the hidden `pi-model-fallback` notes pi-utils leaves when a model fails and the work moves to another model of its level: per failed model with where the work continued (or "none left"), per switcher (main session, teamwork, swarm, workflow, orchestrator) and the busiest UTC hours. These notes are not usage and do not change the totals.
 
+## Which sessions are read
+
+The views read the session files under the sessions folder (`PI_CODING_AGENT_SESSION_DIR`, else the `sessionDir` setting, else `sessions` in the agent dir), and those in the folder of the current session, which `--session-dir` can put elsewhere. Sessions stored in any other folder are not seen, and what was indexed from it leaves the index at the next read without it.
+
 ## Errors by cause
 
 `eval_read` view `errors` and `/evals errors [period]` show why tool calls failed, at no cost. Each row has the tool, the host (`main`, or the worker store that ran it), the layer (direct, or nested inside a script), the cause, how often, in how many sessions, the first and last time (UTC), and the start of the latest session's id, as view `sessions` prints it. Rows are sorted by count; the last time tells whether a cause is still happening. `eval_read` also takes `project` and `limit`.
