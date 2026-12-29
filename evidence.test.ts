@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { codemodeSection } from "@earendil-works/pi-codemode/discovery";
-import { commandStats, indexSessions, lowUseTools, summary, skillStats, toolStats } from "./analytics.ts";
+import { commandStats, errorStats, indexSessions, lowUseTools, summary, skillStats, toolStats } from "./analytics.ts";
 import { discoveredNames, observeTools, offeredNamespaces } from "./evidence.ts";
 import { withStoreAsync } from "./store.ts";
 
@@ -188,4 +188,20 @@ test("an api() lookup that is not only names is refused at once, however its spa
   const start = performance.now();
   assert.deepEqual(discoveredNames("api(" + "'a'  ".repeat(16) + "x)"), []);
   assert.ok(performance.now() - start < 2000);
+});
+
+test("a worker message whose time is no date is left out, and the views still read", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "eval-time-")), root = join(dir, "logs");
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(root);
+  await writeFile(join(root, "a.jsonl"), lines(header));
+  const store = new DatabaseSync(join(root, "pi-swarm-" + createHash("sha256").update(header.id).digest("hex").slice(0, 24) + ".sqlite"));
+  store.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY, record TEXT)");
+  const add = store.prepare("INSERT INTO entries VALUES(?,?)");
+  for (const [id, at] of [[1, 1e18], [2, 2]]) add.run(id, JSON.stringify({ id, conversationId: 1, kind: "pi.tool-result", model: [{ role: "toolResult", toolCallId: "w" + id, toolName: "read", isError: true, content: [], timestamp: at }] }));
+  store.close();
+  await withStoreAsync(dir, async db => {
+    await indexSessions(db, root);
+    assert.deepEqual(errorStats(db, {}, 20).causes.map(row => [row.count, row.first]), [[1, 2]]);
+  });
 });

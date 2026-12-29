@@ -344,7 +344,7 @@ export function workerFacts(file: string, worker: string, facts: Fact[], print: 
       if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant" && e.kind !== "pi.system") continue;
       const message = e.model?.[0];
       const at = message?.timestamp;
-      if (!message || typeof at !== "number" || !Number.isFinite(at)) continue;
+      if (!message || typeof at !== "number" || Number.isNaN(new Date(at).getTime())) continue;
       let observe = conversations.get(e.conversationId);
       if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, print, worker));
       observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, at);
