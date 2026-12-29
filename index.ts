@@ -345,7 +345,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_compare", label: "Evals Compare", annotations: { readOnlyHint: true },
     description:
       "Compare benchmark runs: per run and config, pass rate over trials with checks, errors, mean cost, duration," +
-        " tokens and turns, and mean score per scorer; with exactly two groups, the deltas. Trials stopped by the suite budget or" +
+        " tokens and turns, and mean score per scorer; with two groups or more, the deltas from the first. Trials stopped by the suite budget or" +
         " a cancel are left out.",
     parameters: CompareSchema,
     async execute(_id, params) { return text(formatComparison(withStore(evalsDir(), (db) => compareRuns(db, params.runs)))); } });

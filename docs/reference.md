@@ -95,7 +95,7 @@ A `/reload` keeps a running benchmark going: its usage and result go to the relo
 
 A trial's commands run in Gondolin microVMs (small virtual machines): setup, the agent's bash and the checks each in a VM of its own that sees only the trial's clone (writable, its git metadata read-only) and a per-trial scratch directory, none of your home, environment or the host's loopback. Setup gets public HTTP(S) to fetch dependencies, the agent never gets network, and checks get public HTTP(S) only when the task sets `network: true`.
 
-The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. It builds a guest image with git into `~/.cache/pi-durable-shared/gondolin` on first use, fetched from the Alpine mirror.
+The file tools are confined to the clone on the host. Gondolin needs a Mac with Apple silicon, or 64-bit Intel or AMD Linux with KVM. On first use it builds a guest image with git, ripgrep and fd, fetched from the Alpine mirror, into `pi-durable-shared/gondolin` under `XDG_CACHE_HOME` (`~/.cache` when unset).
 
 Before the host runs git on a trial's clone for the diff summary, it removes every `.git` directory or file inside the tree: git would otherwise enter a repository nested there and run what its configuration says. That repository's files then count as ordinary files; a submodule path stays the commit's entry.
 
