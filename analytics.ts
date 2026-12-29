@@ -537,7 +537,7 @@ export function sessionStats(db: DatabaseSync, filter: Filter, limit: number): S
   const { sql, params } = scoped(filter);
   return db
     .prepare(
-      `SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
+      `SELECT COALESCE(s.id, '') AS id, COALESCE(s.cwd, '') AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
  COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE\
  f.kind='tool' AND f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct' AND\
  f.error) AS errors, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested') AS nested, COUNT(*) FILTER\

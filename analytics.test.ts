@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { test } from "node:test";
-import { commandStats, formatSummary, indexSessions, lowUseTools, sessionStats, summary, toolStats } from "./analytics.ts";
+import { commandStats, formatSessions, formatSummary, indexSessions, lowUseTools, sessionStats, summary, toolStats } from "./analytics.ts";
 import { commandShapes } from "./evidence.ts";
 import { withStore, withStoreAsync } from "./store.ts";
 
@@ -238,5 +238,14 @@ test("values of another type than Pi writes are left out, not fatal to the whole
       assert.deepEqual([s.totals.input, s.totals.cost, s.tools.calls, s.nested.calls], [8, 0, 1, 1]);
       assert.deepEqual(s.byModel.map((row) => row.name).sort(), ["(unattributed)", "p/m"]);
     });
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test("a session file without a header is listed among the sessions", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(...base));
+    await f.index();
+    withStore(f.data, (db) => assert.match(formatSessions(sessionStats(db, {}, 10)), /\$0\.85 /));
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
