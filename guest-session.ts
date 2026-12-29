@@ -64,7 +64,7 @@ const metricsOf = (value: unknown) =>
     })
   ) as SessionMetrics;
 
-export type GuestRun = {
+type GuestRun = {
   workspace: Workspace;
   /** Answers the session's requests, its workers' included; the budget is enforced here, on the host. */
   runtime: Pick<ModelRuntime, "streamSimple">;
@@ -76,7 +76,7 @@ export type GuestRun = {
   /** Ends the session early; what it did so far stays in the workspace. */
   stop: AbortSignal;
 };
-export type GuestOutcome = { messages: readonly unknown[]; metrics?: SessionMetrics; error?: string };
+type GuestOutcome = { messages: readonly unknown[]; metrics?: SessionMetrics; error?: string };
 
 /**
  * Runs a session and everything it starts in one offline microVM over `workspace`, edited in place. The guest gets a

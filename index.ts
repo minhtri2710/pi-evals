@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { errorStats, formatErrors, formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter, type CurrentSession } from "./analytics.ts";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
-import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { bridgeRuntime } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { activeRuns, cancelRun, endRuns, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";

@@ -18,12 +18,12 @@ type Receipt = { id: string; source?: string; exit?: number; skills?: { name: st
  * Untrusted JSON of a session file or durable store, as the analytics read it: a tool call block, a Code Mode call row,
  * or a tool result. Fields typed `unknown` are checked where they are read.
  */
-export type RawCall = {
+type RawCall = {
   type?: unknown; id?: unknown; name?: unknown; toolName?: unknown; status?: unknown; isError?: unknown; exitCode?: unknown; durationMs?: unknown;
   args?: unknown; error?: unknown; arguments?: { command?: unknown; code?: unknown };
   details?: { exitCode?: unknown; exit_code?: unknown; skillReads?: unknown; calls?: unknown };
 };
-export type RawMessage = RawCall & {
+type RawMessage = RawCall & {
   role?: unknown; content?: unknown; provider?: string; model?: string; responseModel?: string; usage?: Usage; stopReason?: unknown; errorMessage?: unknown;
   toolName?: string; toolCallId?: string; timestamp?: unknown; toolsAdded?: unknown; sections?: { codemode?: unknown }; nestedCalls?: { calls?: unknown };
 };
@@ -35,7 +35,7 @@ export type RawEntry = {
   details?: { skill?: unknown; from?: unknown; to?: unknown; worker?: unknown };
 };
 /** One record of a durable store's entries: a conversation's message, wrapped. */
-export type DurableRecord = { id: string; kind?: unknown; conversationId?: unknown; model?: (RawMessage | null)[] };
+type DurableRecord = { id: string; kind?: unknown; conversationId?: unknown; model?: (RawMessage | null)[] };
 
 /** Programs whose first plain word is a subcommand worth counting (git diff, npm run, npx tsc); for others it may be a file name. */
 const SUBCOMMANDS = new Set(["git", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "cargo", "go", "docker", "kubectl", "gh", "brew", "pip", "uv"]);

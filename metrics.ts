@@ -28,7 +28,7 @@ export type SessionMetrics = {
   usefulHandoffs?: number;
 };
 
-export type TrialMetricsInput = {
+type TrialMetricsInput = {
   status: string;
   durationMs: number;
   lastStop?: string;

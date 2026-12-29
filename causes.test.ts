@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { errorStats, formatErrors, indexSessions, summary, toolStats } from "./analytics.ts";
+import { errorStats, formatErrors, indexSessions, toolStats } from "./analytics.ts";
 import { causeOf, errorMessage, fingerprint } from "./causes.ts";
 import extension from "./index.ts";
 import { withStore, withStoreAsync } from "./store.ts";
