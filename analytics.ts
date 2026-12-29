@@ -38,7 +38,7 @@ export type Fact = {
 function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact[] {
   if (!isEntry(value)) return [];
   const entry = value;
-  const at = Date.parse(String(entry.timestamp));
+  const at = Date.parse(string(entry.timestamp) ?? "");
   if (!Number.isFinite(at)) return [];
   const key = `${entry.id}|${entry.timestamp}|${entry.type}`;
   observe(entry, key, at);
@@ -51,8 +51,8 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
           at,
           kind: "assistant",
           source: "main",
-          provider: message.provider,
-          model: message.responseModel ?? message.model,
+          provider: string(message.provider),
+          model: string(message.responseModel) ?? string(message.model),
           usage: message.usage,
           error: message.stopReason === "error"
         }
@@ -62,7 +62,7 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
     }
     return [];
   }
-  if (entry.type === "usage" && entry.usage) return [{ key, at, kind: "usage", source: String(entry.kind ?? "usage"), provider: entry.provider, model: entry.model, usage: entry.usage }];
+  if (entry.type === "usage" && entry.usage) return [{ key, at, kind: "usage", source: string(entry.kind) ?? "usage", provider: string(entry.provider), model: string(entry.model), usage: entry.usage }];
   if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) return [{ key, at, kind: "summary", source: entry.type, usage: entry.usage }];
   // pi-utils' hidden note of a model fallback: the failed model, the one the work continued on (none: no model was left), and who switched.
   if (entry.type === "custom_message" && entry.customType === "pi-model-fallback") {
@@ -72,6 +72,8 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
   return [];
 }
 
+/** A field of a session file is bound and printed only as the type it is read as. */
+const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const isEntry = (value: unknown): value is RawEntry & { type: string } =>
   typeof value === "object" && value !== null && "id" in value && typeof value.id === "string" && "type" in value && typeof value.type === "string";
 type Header = { type: "session"; id?: unknown; cwd?: unknown; timestamp?: unknown };
@@ -148,7 +150,7 @@ async function parseSession(path: string, print: Fingerprint, signal?: AbortSign
       if (!part) continue;
       let entry: unknown;
       try { entry = JSON.parse(part); } catch { first = false; continue; }
-      if (first && isHeader(entry)) header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(String(entry.timestamp)) || undefined };
+      if (first && isHeader(entry)) header = { id: string(entry.id) ?? "", cwd: string(entry.cwd) ?? "", created: Date.parse(string(entry.timestamp) ?? "") || undefined };
       else facts.push(...factsOf(entry, observe));
       first = false;
     }
@@ -238,7 +240,7 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
           num(usage?.output),
           num(usage?.cacheRead),
           num(usage?.cacheWrite),
-          usage ? Number(usage.cost?.total) || 0 : null,
+          usage ? num(usage.cost?.total) : null,
           fact.tool ?? null,
           fact.error === undefined ? null : fact.error ? 1 : 0,
           fact.layer ?? null,

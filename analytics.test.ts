@@ -219,3 +219,24 @@ test("command reports never surface heredoc bodies or here-string arguments", ()
     assert.ok(!commandShapes(script).some((shape) => shape.includes("privateword") || shape.includes("input")), op);
   }
 });
+
+test("values of another type than Pi writes are left out, not fatal to the whole index", async () => {
+  const f = await fixture();
+  try {
+    const odd = { toString: 1, valueOf: 1 };
+    const assistant = (id: string, message: object) => ({ type: "message", id, parentId: null, timestamp: at(1), message: { role: "assistant", provider: "p", model: "m", content: [], usage: usage(1, 1, 0), ...message } });
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(
+      { ...header("s1", "/work/a"), id: odd, cwd: odd, timestamp: odd },
+      { ...assistant("a1", {}), timestamp: odd },
+      assistant("a2", { provider: {}, model: true, responseModel: ["x"], usage: { input: 3, cost: { total: odd } } }),
+      { type: "usage", id: "u1", timestamp: at(2), kind: odd, provider: odd, model: {}, usage: { input: 4 } },
+      assistant("a3", { content: [{ type: "toolCall", id: "c", name: "codemode", arguments: {} }] }),
+      { type: "message", id: "t1", parentId: "a3", timestamp: at(3), message: { role: "toolResult", toolCallId: "c", toolName: "codemode", isError: false, details: { calls: [{ id: odd, name: "read", status: "ok" }] } } }));
+    await f.index();
+    withStore(f.data, (db) => {
+      const s = summary(db, {});
+      assert.deepEqual([s.totals.input, s.totals.cost, s.tools.calls, s.nested.calls], [8, 0, 1, 1]);
+      assert.deepEqual(s.byModel.map((row) => row.name).sort(), ["(unattributed)", "p/m"]);
+    });
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});

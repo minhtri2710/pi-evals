@@ -211,9 +211,10 @@ function children(message: RawMessage) {
     const unfinished = [...calls].filter(([id, c]) => c.status === "unfinished" && !resolved.has(id) && id.slice(0, id.lastIndexOf("/")) === message.toolCallId);
     for (const [i, call] of rows.entries()) {
       if (!call || typeof call.name !== "string") continue;
-      const placeholder = call.id == null || String(call.id).endsWith("/?");
+      const own = typeof call.id === "string" ? call.id : undefined;
+      const placeholder = own === undefined || own.endsWith("/?");
       const match = placeholder && call.status === "cancelled" ? unfinished.findIndex(([, c]) => c.name === call.name) : -1;
-      const id = match >= 0 ? unfinished.splice(match, 1)[0]![0] : placeholder ? "?" + i : String(call.id);
+      const id = match >= 0 ? unfinished.splice(match, 1)[0]![0] : placeholder ? "?" + i : own;
       const native = calls.get(id);
       calls.set(id, { ...call, durationMs: native?.durationMs ?? call.durationMs });
     }
