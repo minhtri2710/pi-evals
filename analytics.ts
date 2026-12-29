@@ -334,7 +334,8 @@ export type Summary = {
 };
 /** Model fallbacks: each failed model with where its work went (target null: no model was left), who switched (the label's first word, or main session), and the busiest UTC hours. */
 export type Fallbacks = { total: number; byModel: { from: string; target: string | null; count: number }[]; bySwitcher: { name: string; count: number }[]; hours: { hour: string; count: number }[] };
-const USAGE_COLUMNS = "COALESCE(SUM(f.input),0) AS input, COALESCE(SUM(f.output),0) AS output, COALESCE(SUM(f.cache_read),0) AS cacheRead, COALESCE(SUM(f.cache_write),0) AS cacheWrite, COALESCE(SUM(f.cost),0) AS cost, COUNT(*) AS count";
+/** TOTAL sums as a float: an absurd count in a session file must not overflow what node:sqlite reads back. */
+const USAGE_COLUMNS = "TOTAL(f.input) AS input, TOTAL(f.output) AS output, TOTAL(f.cache_read) AS cacheRead, TOTAL(f.cache_write) AS cacheWrite, TOTAL(f.cost) AS cost, COUNT(*) AS count";
 
 export function summary(db: DatabaseSync, filter: Filter): Summary {
   const { sql, params } = scoped(filter);
@@ -538,7 +539,7 @@ export function sessionStats(db: DatabaseSync, filter: Filter, limit: number): S
   return db
     .prepare(
       `SELECT COALESCE(s.id, '') AS id, COALESCE(s.cwd, '') AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
- COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE\
+ TOTAL(f.input + f.output + f.cache_read + f.cache_write) AS tokens, COUNT(*) FILTER (WHERE\
  f.kind='tool' AND f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct' AND\
  f.error) AS errors, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested') AS nested, COUNT(*) FILTER\
  (WHERE f.kind='tool' AND f.layer='nested' AND f.error) AS nestedErrors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`

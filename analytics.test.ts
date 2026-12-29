@@ -249,3 +249,15 @@ test("a session file without a header is listed among the sessions", async () =>
     withStore(f.data, (db) => assert.match(formatSessions(sessionStats(db, {}, 10)), /\$0\.85 /));
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
+
+test("token counts too large for an exact integer do not fail the totals", async () => {
+  const f = await fixture();
+  try {
+    await writeFile(join(f.sessions, "--a--", "1.jsonl"), lines(header("s1", "/work/a"), { type: "usage", id: "u1", timestamp: at(1), usage: { input: 1e18 } }));
+    await f.index();
+    withStore(f.data, (db) => {
+      assert.equal(summary(db, {}).totals.input, 1e18);
+      assert.equal(sessionStats(db, {}, 10)[0]!.tokens, 1e18);
+    });
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
