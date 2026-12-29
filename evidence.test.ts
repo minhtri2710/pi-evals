@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { codemodeSection } from "@earendil-works/pi-codemode/discovery";
 import { commandStats, indexSessions, lowUseTools, summary, skillStats, toolStats } from "./analytics.ts";
-import { observeTools, offeredNamespaces } from "./evidence.ts";
+import { discoveredNames, observeTools, offeredNamespaces } from "./evidence.ts";
 import { withStoreAsync } from "./store.ts";
 
 const timestamp = "2026-12-01T00:00:00Z";
@@ -181,4 +181,11 @@ test("rebuild only the derived index, and include matching durable worker stores
       assert.deepEqual(lowUseTools(db, {}, 5).find((row) => row.name === "mcp__semble"), { name: "mcp__semble", kind: "namespace", offered: 1, offeredBy: { "pi-orchestrator": 1 }, discovered: 0, calls: 0 }, "a worker's Code Mode section counts as its host's offer");
     } finally { worker.close(); }
   });
+});
+
+test("an api() lookup that is not only names is refused at once, however its spaces could be split", () => {
+  assert.deepEqual(discoveredNames("api('a'  'b' , 'c')"), ["a", "b", "c"]);
+  const start = performance.now();
+  assert.deepEqual(discoveredNames("api(" + "'a'  ".repeat(16) + "x)"), []);
+  assert.ok(performance.now() - start < 2000);
 });

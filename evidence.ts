@@ -136,7 +136,7 @@ export function discoveredNames(code: unknown): string[] {
   const names = new Set<string>();
   for (const call of code.matchAll(/\bapi\(\s*([^()]{0,400})\)/g)) {
     const args = call[1]!;
-    const quoted = /^(?:(['"`])[A-Za-z0-9_.-]{1,64}\1\s*,?\s*)+$/.test(args) ? [...args.matchAll(/(['"`])([A-Za-z0-9_.-]{1,64})\1/g)].map((m) => m[2]!) : [];
+    const quoted = /^(?:(['"`])[A-Za-z0-9_.-]{1,64}\1\s*(?:,\s*)?)+$/.test(args) ? [...args.matchAll(/(['"`])([A-Za-z0-9_.-]{1,64})\1/g)].map((m) => m[2]!) : [];
     const field = /\bnamespace\s*:\s*(['"`])([A-Za-z0-9_.-]{1,64})\1/.exec(args)?.[2];
     for (const name of [...quoted, ...field ? [field] : []]) names.add(name);
   }
