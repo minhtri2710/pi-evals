@@ -186,7 +186,7 @@ test("rebuild only the derived index, and include matching durable worker stores
 test("an api() lookup that is not only names is refused at once, however its spaces could be split", () => {
   assert.deepEqual(discoveredNames("api('a'  'b' , 'c')"), ["a", "b", "c"]);
   const started = process.cpuUsage();
-  assert.deepEqual(discoveredNames("api(" + "'a'  ".repeat(16) + "x)"), []);
+  assert.deepEqual(discoveredNames("api(" + "'a'  ".repeat(19) + "x)"), []);
   assert.ok(process.cpuUsage(started).user < 2_000_000);
 });
 
