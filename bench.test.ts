@@ -170,7 +170,10 @@ test("cancelling aborts the trial in flight and its setup command, and stores th
   try {
     const run = runBenchmark(s.deps, suite([task(s.repo, s.first, { setup: ["touch started && sleep 30"] })]), []);
     const started = async () => (await readdir(s.work)).some((dir) => existsSync(join(s.work, dir, "repo", "started")));
-    for (let i = 0; i < 500 && !(await started()); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    // Waits for setup itself, however long the microVM takes to boot, and stops only if the run ends without it.
+    let ended = false;
+    void run.finally(() => { ended = true; });
+    while (!ended && !(await started())) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(await started(), "setup is running");
     const cancelled = Date.now();
     assert.equal(cancelRun(activeRuns()[0]!), true);
