@@ -185,9 +185,9 @@ test("rebuild only the derived index, and include matching durable worker stores
 
 test("an api() lookup that is not only names is refused at once, however its spaces could be split", () => {
   assert.deepEqual(discoveredNames("api('a'  'b' , 'c')"), ["a", "b", "c"]);
-  const start = performance.now();
+  const started = process.cpuUsage();
   assert.deepEqual(discoveredNames("api(" + "'a'  ".repeat(16) + "x)"), []);
-  assert.ok(performance.now() - start < 2000);
+  assert.ok(process.cpuUsage(started).user < 2_000_000);
 });
 
 test("a worker message whose time is no date is left out, and the views still read", async t => {
