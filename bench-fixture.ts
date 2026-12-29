@@ -43,7 +43,8 @@ export async function setup(cost = 0.01) {
   const reported: { model: string; cost: number }[] = [];
   return { faux, caps, runtime, root, repo, data, work, first, reported, deps: { dataDir: data, runtime, workRoot: work, report: (provider: string, model: string, usage: any) => reported.push({ model: `${provider}/${model}`, cost: usage.cost.total }) } };
 }
-export const limits = { maxCostUsd: 10, maxTurns: 10, trialMinutes: 1, checkMinutes: 1, allowUnpriced: false };
+// The trial clock runs while the microVM boots, and no test is of it: ten minutes keeps it out of play on a loaded host.
+export const limits = { maxCostUsd: 10, maxTurns: 10, trialMinutes: 10, checkMinutes: 1, allowUnpriced: false };
 export const task = (repo: string, commit: string, extra: Partial<Task> = {}): Task => ({ name: "t1", repo, commit, prompt: "make out.txt", setup: [], checks: ["test -f out.txt", "grep -qx one a.txt"], tools: ["read", "write"], network: false, ...extra });
 export const suite = (tasks: Task[], extra: Partial<Suite> = {}): Suite => ({ name: "s", description: "", tasks, configs: [{ name: "a", model: "faux/a", thinking: "off" }, { name: "b", model: "faux/b", thinking: "off" }], repetitions: 1, scorers: [], limits, ...extra });
 export const writes = () => fauxAssistantMessage([fauxToolCall("write", { path: "out.txt", content: "x" })], { stopReason: "toolUse" });
