@@ -13,7 +13,7 @@ pi-evals shows what your Pi sessions cost and how well they went, and lets you c
 
 ## Install
 
-You need Pi 1.11 or newer, Node 22.18 or newer, and a model you are signed in to.
+You need Pi 1.11 or newer, Node 22.19 or newer, and a model you are signed in to.
 
 ```sh
 pi install https://github.com/minhtri2710/pi-evals
