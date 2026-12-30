@@ -50,9 +50,10 @@ test("a thinking signature carries nothing but reasoning into a Responses reques
   const system = (over: object) => ({ messages: [{ role: "system", content: "", timestamp: 1, ...over }] });
   for (const over of [{ toolsRemoved: [{ name: ["n"] }] }, { toolsAdded: [{ name: {} }] }, { toolsAdded: [{}] }, { toolsRemoved: { length: 1 } }, { sections: { a: ["x"] } }, { sections: "text" }, { sections: ["x"] }]) assert.throws(() => accept(system(over)), /malformed/, JSON.stringify(over));
   for (const block of [{ type: "toolCall", id: ["1"], name: "t", arguments: {} }, { type: "thinking", thinking: "", thinkingSignature: { type: "reasoning" } }, { type: "text", text: ["x"] }]) assert.throws(() => accept({ messages: [{ role: "assistant", content: [block], usage: usage({}), timestamp: 1 }] }), /malformed/, JSON.stringify(block));
-  const names = Array.from({ length: 40_000 }, (_, i) => ({ name: `n${i}`, description: "", parameters: {} })), started = Date.now();
+  const names = Array.from({ length: 40_000 }, (_, i) => ({ name: `n${i}`, description: "", parameters: {} })), started = process.cpuUsage();
   accept(system({ toolsAdded: names, toolsRemoved: names.map(({ name }) => ({ name })) }));
-  assert.ok(Date.now() - started < 2000, "a long tool list is read in one pass");
+  // CPU time: a busy machine stretches the wall clock, not the work one pass takes.
+  assert.ok(process.cpuUsage(started).user < 2_000_000, "a long tool list is read in one pass");
 });
 
 test("a line of many small values is reckoned at what they take in memory, not at its length", () => {

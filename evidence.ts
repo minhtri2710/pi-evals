@@ -18,12 +18,12 @@ type Receipt = { id: string; source?: string; exit?: number; skills?: { name: st
  * Untrusted JSON of a session file or durable store, as the analytics read it: a tool call block, a Code Mode call row,
  * or a tool result. Fields typed `unknown` are checked where they are read.
  */
-export type RawCall = {
+type RawCall = {
   type?: unknown; id?: unknown; name?: unknown; toolName?: unknown; status?: unknown; isError?: unknown; exitCode?: unknown; durationMs?: unknown;
   args?: unknown; error?: unknown; arguments?: { command?: unknown; code?: unknown };
   details?: { exitCode?: unknown; exit_code?: unknown; skillReads?: unknown; calls?: unknown };
 };
-export type RawMessage = RawCall & {
+type RawMessage = RawCall & {
   role?: unknown; content?: unknown; provider?: string; model?: string; responseModel?: string; usage?: Usage; stopReason?: unknown; errorMessage?: unknown;
   toolName?: string; toolCallId?: string; timestamp?: unknown; toolsAdded?: unknown; sections?: { codemode?: unknown }; nestedCalls?: { calls?: unknown };
 };
@@ -35,7 +35,7 @@ export type RawEntry = {
   details?: { skill?: unknown; from?: unknown; to?: unknown; worker?: unknown };
 };
 /** One record of a durable store's entries: a conversation's message, wrapped. */
-export type DurableRecord = { id: string; kind?: unknown; conversationId?: unknown; model?: (RawMessage | null)[] };
+type DurableRecord = { id: string; kind?: unknown; conversationId?: unknown; model?: (RawMessage | null)[] };
 
 /** Programs whose first plain word is a subcommand worth counting (git diff, npm run, npx tsc); for others it may be a file name. */
 const SUBCOMMANDS = new Set(["git", "npm", "npx", "pnpm", "yarn", "bun", "bunx", "cargo", "go", "docker", "kubectl", "gh", "brew", "pip", "uv"]);
@@ -136,7 +136,7 @@ export function discoveredNames(code: unknown): string[] {
   const names = new Set<string>();
   for (const call of code.matchAll(/\bapi\(\s*([^()]{0,400})\)/g)) {
     const args = call[1]!;
-    const quoted = /^(?:(['"`])[A-Za-z0-9_.-]{1,64}\1\s*,?\s*)+$/.test(args) ? [...args.matchAll(/(['"`])([A-Za-z0-9_.-]{1,64})\1/g)].map((m) => m[2]!) : [];
+    const quoted = /^(?:(['"`])[A-Za-z0-9_.-]{1,64}\1\s*(?:,\s*)?)+$/.test(args) ? [...args.matchAll(/(['"`])([A-Za-z0-9_.-]{1,64})\1/g)].map((m) => m[2]!) : [];
     const field = /\bnamespace\s*:\s*(['"`])([A-Za-z0-9_.-]{1,64})\1/.exec(args)?.[2];
     for (const name of [...quoted, ...field ? [field] : []]) names.add(name);
   }
@@ -211,9 +211,10 @@ function children(message: RawMessage) {
     const unfinished = [...calls].filter(([id, c]) => c.status === "unfinished" && !resolved.has(id) && id.slice(0, id.lastIndexOf("/")) === message.toolCallId);
     for (const [i, call] of rows.entries()) {
       if (!call || typeof call.name !== "string") continue;
-      const placeholder = call.id == null || String(call.id).endsWith("/?");
+      const own = typeof call.id === "string" ? call.id : undefined;
+      const placeholder = own === undefined || own.endsWith("/?");
       const match = placeholder && call.status === "cancelled" ? unfinished.findIndex(([, c]) => c.name === call.name) : -1;
-      const id = match >= 0 ? unfinished.splice(match, 1)[0]![0] : placeholder ? "?" + i : String(call.id);
+      const id = match >= 0 ? unfinished.splice(match, 1)[0]![0] : placeholder ? "?" + i : own;
       const native = calls.get(id);
       calls.set(id, { ...call, durationMs: native?.durationMs ?? call.durationMs });
     }
@@ -343,7 +344,7 @@ export function workerFacts(file: string, worker: string, facts: Fact[], print: 
       if (e.kind !== "pi.tool-result" && e.kind !== "pi.assistant" && e.kind !== "pi.system") continue;
       const message = e.model?.[0];
       const at = message?.timestamp;
-      if (!message || typeof at !== "number" || !Number.isFinite(at)) continue;
+      if (!message || typeof at !== "number" || Number.isNaN(new Date(at).getTime())) continue;
       let observe = conversations.get(e.conversationId);
       if (!observe) conversations.set(e.conversationId, observe = toolEvidence(facts, print, worker));
       observe({ type: "message", id: e.id, message }, basename(file) + ":" + e.id, at);

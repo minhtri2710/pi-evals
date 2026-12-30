@@ -7,7 +7,7 @@ import { Type } from "typebox";
 import { observeTools } from "./evidence.ts";
 import { errorStats, formatErrors, formatSessions, formatSummary, formatTools, formatSkills, indexSessions, sessionStats, skillStats, summary, toolStats, type Group, type Filter, type CurrentSession } from "./analytics.ts";
 import { parseModel } from "@minhtri2710/pi-durable-shared/model";
-import { bridgeRuntime, runtimeModel } from "@minhtri2710/pi-durable-shared/isolated-session";
+import { bridgeRuntime } from "@minhtri2710/pi-durable-shared/isolated-session";
 import { processState } from "@minhtri2710/pi-durable-shared/process-state";
 import { RELOAD_GRACE_MS } from "@minhtri2710/pi-durable-shared/reload-grace";
 import { activeRuns, cancelRun, endRuns, preflight, reapRuns, runBenchmark, saveScore } from "./bench.ts";
@@ -352,7 +352,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_compare", label: "Evals Compare", annotations: { readOnlyHint: true },
     description:
       "Compare benchmark runs: per run and config, pass rate over trials with checks, errors, mean cost, duration," +
-        " tokens and turns, and mean score per scorer; with exactly two groups, the deltas. Trials stopped by the suite budget or" +
+        " tokens and turns, and mean score per scorer; with two groups or more, the deltas from the first. Trials stopped by the suite budget or" +
         " a cancel are left out.",
     parameters: CompareSchema,
     async execute(_id, params) { return text(formatComparison(withStore(evalsDir(), (db) => compareRuns(db, params.runs)))); } });

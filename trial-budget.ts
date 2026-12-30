@@ -3,7 +3,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { capRequest, outputCapProblem, refusal } from "@minhtri2710/pi-durable-shared/budget";
 
 type Stream = (model: Model<Api>, context: Context, options?: SimpleStreamOptions) => ReturnType<typeof createAssistantMessageEventStream>;
-export type TrialBudget = {
+type TrialBudget = {
   /** The context a request's cost is estimated from, where that is not the one sent. */
   weigh?: (context: Context) => Context;
   /** Dollars left, without what requests in flight may still cost. */

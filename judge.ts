@@ -3,7 +3,7 @@ import type { Scorer } from "./definitions.ts";
 
 /** Makes the judge's request and counts its usage, which is spent whether or not the answer is a usable verdict. */
 export type Complete = (model: Model<Api>, context: Context, signal?: AbortSignal) => Promise<AssistantMessage>;
-export type Verdict = { score: number; rationale: string; findings: string[]; cost: number };
+type Verdict = { score: number; rationale: string; findings: string[]; cost: number };
 
 const MAX_DIGEST = 80_000, HEAD = 20_000;
 const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max)}… [${text.length - max} more characters]` : text;

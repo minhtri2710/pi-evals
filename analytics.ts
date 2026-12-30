@@ -38,7 +38,7 @@ export type Fact = {
 function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact[] {
   if (!isEntry(value)) return [];
   const entry = value;
-  const at = Date.parse(String(entry.timestamp));
+  const at = Date.parse(string(entry.timestamp) ?? "");
   if (!Number.isFinite(at)) return [];
   const key = `${entry.id}|${entry.timestamp}|${entry.type}`;
   observe(entry, key, at);
@@ -51,8 +51,8 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
           at,
           kind: "assistant",
           source: "main",
-          provider: message.provider,
-          model: message.responseModel ?? message.model,
+          provider: string(message.provider),
+          model: string(message.responseModel) ?? string(message.model),
           usage: message.usage,
           error: message.stopReason === "error"
         }
@@ -62,7 +62,7 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
     }
     return [];
   }
-  if (entry.type === "usage" && entry.usage) return [{ key, at, kind: "usage", source: String(entry.kind ?? "usage"), provider: entry.provider, model: entry.model, usage: entry.usage }];
+  if (entry.type === "usage" && entry.usage) return [{ key, at, kind: "usage", source: string(entry.kind) ?? "usage", provider: string(entry.provider), model: string(entry.model), usage: entry.usage }];
   if ((entry.type === "compaction" || entry.type === "branch_summary") && entry.usage) return [{ key, at, kind: "summary", source: entry.type, usage: entry.usage }];
   // pi-utils' hidden note of a model fallback: the failed model, the one the work continued on (none: no model was left), and who switched.
   if (entry.type === "custom_message" && entry.customType === "pi-model-fallback") {
@@ -72,6 +72,8 @@ function factsOf(value: unknown, observe: ReturnType<typeof toolEvidence>): Fact
   return [];
 }
 
+/** A field of a session file is bound and printed only as the type it is read as. */
+const string = (value: unknown) => typeof value === "string" ? value : undefined;
 const isEntry = (value: unknown): value is RawEntry & { type: string } =>
   typeof value === "object" && value !== null && "id" in value && typeof value.id === "string" && "type" in value && typeof value.type === "string";
 type Header = { type: "session"; id?: unknown; cwd?: unknown; timestamp?: unknown };
@@ -148,7 +150,7 @@ async function parseSession(path: string, print: Fingerprint, signal?: AbortSign
       if (!part) continue;
       let entry: unknown;
       try { entry = JSON.parse(part); } catch { first = false; continue; }
-      if (first && isHeader(entry)) header = { id: String(entry.id ?? ""), cwd: String(entry.cwd ?? ""), created: Date.parse(String(entry.timestamp)) || undefined };
+      if (first && isHeader(entry)) header = { id: string(entry.id) ?? "", cwd: string(entry.cwd) ?? "", created: Date.parse(string(entry.timestamp) ?? "") || undefined };
       else facts.push(...factsOf(entry, observe));
       first = false;
     }
@@ -182,7 +184,7 @@ async function parseSession(path: string, print: Fingerprint, signal?: AbortSign
   return { header, facts, touched: observe.touched() as StoredFact[], resume };
 }
 
-export type IndexResult = { files: number; indexed: number; removed: number };
+type IndexResult = { files: number; indexed: number; removed: number };
 /** Another pass changed the file's row while this one parsed: the next pass sees it as it is now. */
 class Raced extends Error {}
 
@@ -238,7 +240,7 @@ export async function indexSessions(db: DatabaseSync, root: string, signal?: Abo
           num(usage?.output),
           num(usage?.cacheRead),
           num(usage?.cacheWrite),
-          usage ? Number(usage.cost?.total) || 0 : null,
+          usage ? num(usage.cost?.total) : null,
           fact.tool ?? null,
           fact.error === undefined ? null : fact.error ? 1 : 0,
           fact.layer ?? null,
@@ -319,7 +321,7 @@ function scoped(filter: Filter) {
 }
 
 export type UsageRow = { name: string; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; count: number };
-export type Summary = {
+type Summary = {
   sessions: number;
   projects: number;
   totals: UsageRow;
@@ -331,8 +333,9 @@ export type Summary = {
   fallbacks: Fallbacks
 };
 /** Model fallbacks: each failed model with where its work went (target null: no model was left), who switched (the label's first word, or main session), and the busiest UTC hours. */
-export type Fallbacks = { total: number; byModel: { from: string; target: string | null; count: number }[]; bySwitcher: { name: string; count: number }[]; hours: { hour: string; count: number }[] };
-const USAGE_COLUMNS = "COALESCE(SUM(f.input),0) AS input, COALESCE(SUM(f.output),0) AS output, COALESCE(SUM(f.cache_read),0) AS cacheRead, COALESCE(SUM(f.cache_write),0) AS cacheWrite, COALESCE(SUM(f.cost),0) AS cost, COUNT(*) AS count";
+type Fallbacks = { total: number; byModel: { from: string; target: string | null; count: number }[]; bySwitcher: { name: string; count: number }[]; hours: { hour: string; count: number }[] };
+/** TOTAL sums as a float: an absurd count in a session file must not overflow what node:sqlite reads back. */
+const USAGE_COLUMNS = "TOTAL(f.input) AS input, TOTAL(f.output) AS output, TOTAL(f.cache_read) AS cacheRead, TOTAL(f.cache_write) AS cacheWrite, TOTAL(f.cost) AS cost, COUNT(*) AS count";
 
 export function summary(db: DatabaseSync, filter: Filter): Summary {
   const { sql, params } = scoped(filter);
@@ -379,7 +382,7 @@ function formatFallbacks(f: Fallbacks) {
 }
 
 export type Group = "tool" | "model" | "extension" | "worker";
-export type ToolRow = {
+type ToolRow = {
   tool: string;
   layer: "direct" | "nested";
   group: string;
@@ -436,7 +439,7 @@ export function toolStats(db: DatabaseSync, filter: Filter, group: Group = "tool
   return toolReports(db, filter, [group])[0];
 }
 
-export type CommandRow = { command: string; count: number; direct: number; nested: number; byWorker: Record<string, number> };
+type CommandRow = { command: string; count: number; direct: number; nested: number; byWorker: Record<string, number> };
 /**
  * Bash calls per command shape (program, or program and subcommand): a call counts once per shape it runs; nested =
  * inside Code Mode; byWorker = the host that ran it, as the worker grouping of the tool rows names it (main or a worker store).
@@ -457,7 +460,7 @@ export function commandStats(db: DatabaseSync, filter: Filter): CommandRow[] {
   return [...rows.values()].sort((a, b) => b.count - a.count || a.command.localeCompare(b.command));
 }
 
-export type LowUseRow = { name: string; kind: "tool" | "namespace"; offered: number; offeredBy: Record<string, number>; discovered: number; calls: number };
+type LowUseRow = { name: string; kind: "tool" | "namespace"; offered: number; offeredBy: Record<string, number>; discovered: number; calls: number };
 /**
  * A namespace's tools by name, as far as names tell (the index has no tool-to-namespace map): the namespace's words appear
  * in order as whole words of the tool's name split at - and _ (mcp__semble__search, pi-background-wait, run_workflow).
@@ -499,9 +502,9 @@ export function lowUseTools(db: DatabaseSync, filter: Filter, below: number): Lo
   return [...rows.values()].filter((r) => r.calls < below).sort((a, b) => a.calls - b.calls || b.offered - a.offered || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
 }
 
-export type ErrorRow = { tool: string; host: string; layer: "direct" | "nested"; outcome: "error" | "nonzero"; cause: string; count: number; first: number; last: number; sessions: number; session: string };
+type ErrorRow = { tool: string; host: string; layer: "direct" | "nested"; outcome: "error" | "nonzero"; cause: string; count: number; first: number; last: number; sessions: number; session: string };
 /** Failed calls by cause: the causes other than an exit code, and the exit codes, each most frequent first. */
-export type Errors = { causes: ErrorRow[]; exits: ErrorRow[] };
+type Errors = { causes: ErrorRow[]; exits: ErrorRow[] };
 export function errorStats(db: DatabaseSync, filter: Filter, limit: number): Errors {
   const { sql, params } = scoped(filter);
   const rows = new Map<string, ErrorRow & { paths: Set<string> }>();
@@ -522,21 +525,21 @@ export function errorStats(db: DatabaseSync, filter: Filter, limit: number): Err
   return { causes: all.filter((row) => !exit(row)).slice(0, limit), exits: all.filter(exit).slice(0, limit) };
 }
 
-export type SkillRow = { skill: string; reference: string | null; source: string; worker: string; count: number };
+type SkillRow = { skill: string; reference: string | null; source: string; worker: string; count: number };
 export function skillStats(db: DatabaseSync, filter: Filter): SkillRow[] {
   const { sql, params } = scoped(filter);
   return db.prepare(`SELECT f.skill, f.reference, f.source, COALESCE(f.worker, 'main') AS worker, COUNT(*) AS count
     ${sql} AND f.kind='skill' GROUP BY f.skill, f.reference, f.source, f.worker ORDER BY count DESC, f.skill, f.reference, f.source`).all(...params) as SkillRow[];
 }
 
-export type SessionRow = { id: string; cwd: string; path: string; last: number; cost: number; tokens: number; tools: number; errors: number; nested: number; nestedErrors: number };
+type SessionRow = { id: string; cwd: string; path: string; last: number; cost: number; tokens: number; tools: number; errors: number; nested: number; nestedErrors: number };
 /** Sessions with activity in the filter, newest first. A forked session shows only what it added. */
 export function sessionStats(db: DatabaseSync, filter: Filter, limit: number): SessionRow[] {
   const { sql, params } = scoped(filter);
   return db
     .prepare(
-      `SELECT s.id AS id, s.cwd AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
- COALESCE(SUM(f.input + f.output + f.cache_read + f.cache_write),0) AS tokens, COUNT(*) FILTER (WHERE\
+      `SELECT COALESCE(s.id, '') AS id, COALESCE(s.cwd, '') AS cwd, s.path AS path, MAX(f.at) AS last, COALESCE(SUM(f.cost),0) AS cost,\
+ TOTAL(f.input + f.output + f.cache_read + f.cache_write) AS tokens, COUNT(*) FILTER (WHERE\
  f.kind='tool' AND f.layer='direct') AS tools, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='direct' AND\
  f.error) AS errors, COUNT(*) FILTER (WHERE f.kind='tool' AND f.layer='nested') AS nested, COUNT(*) FILTER\
  (WHERE f.kind='tool' AND f.layer='nested' AND f.error) AS nestedErrors ${sql} GROUP BY s.path ORDER BY last DESC LIMIT ?`

@@ -21,7 +21,8 @@ const SETUP_MS = 5 * 60_000;
 const MAX_OPEN_BYTES = 1024 * 1024 * 1024, MAX_OPEN_REQUESTS = 32;
 /** The most memory one line of the guest may take (see heldBytes); a longer one ends the session before it is parsed. */
 const MAX_LINE_BYTES = 256 * 1024 * 1024;
-const short = (text: unknown) => String(text).slice(0, 2000);
+/** A guest's value as short text; String() would trip over the toString of an object it sent. */
+const short = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value) ?? "").slice(0, 2000);
 
 /**
  * The host directory the guest needs for the package `path` is in, and where `path` then is in the guest, under
@@ -63,7 +64,7 @@ const metricsOf = (value: unknown) =>
     })
   ) as SessionMetrics;
 
-export type GuestRun = {
+type GuestRun = {
   workspace: Workspace;
   /** Answers the session's requests, its workers' included; the budget is enforced here, on the host. */
   runtime: Pick<ModelRuntime, "streamSimple">;
@@ -75,7 +76,7 @@ export type GuestRun = {
   /** Ends the session early; what it did so far stays in the workspace. */
   stop: AbortSignal;
 };
-export type GuestOutcome = { messages: readonly unknown[]; metrics?: SessionMetrics; error?: string };
+type GuestOutcome = { messages: readonly unknown[]; metrics?: SessionMetrics; error?: string };
 
 /**
  * Runs a session and everything it starts in one offline microVM over `workspace`, edited in place. The guest gets a
@@ -118,7 +119,7 @@ export async function runGuestSession(run: GuestRun): Promise<GuestOutcome> {
     };
     /** Why a request is not made. */
     const refused = (request: Extract<FromGuest, { type: "request" }>, bytes: number) =>
-      !models.has(`${request.provider}/${request.model}`) ? `${short(request.provider)}/${short(request.model)} is not a model of this config`
+      !models.has(`${short(request.provider)}/${short(request.model)}`) ? `${short(request.provider)}/${short(request.model)} is not a model of this config`
         : flights.has(request.id) ? "the request's id is in use"
         : flights.size >= MAX_OPEN_REQUESTS || openBytes + bytes > MAX_OPEN_BYTES ? "too many requests at once" : undefined;
     // The host's addresses and headers stay on the host: a header may hold a key.

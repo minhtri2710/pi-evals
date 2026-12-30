@@ -8,11 +8,17 @@
   ],
   "license": "MIT",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=22.19.0"
   },
   "bin": {
     "pi-evals-tools": "./tools-report.ts"
   },
+  "files": [
+    "*.ts",
+    "!*.test.ts",
+    "!bench-fixture.ts",
+    "docs"
+  ],
   "dependencies": {
     "@earendil-works/gondolin": "0.15.0",
     "@minhtri2710/pi-durable-shared": "latest",

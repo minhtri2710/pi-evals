@@ -15,15 +15,15 @@ export type Config = { name: string; model: string; thinking: Thinking; maxCostU
  */
 export type Task = { name: string; repo: string; commit: string; prompt: string; setup: string[]; checks: string[]; tools: string[]; network: boolean };
 export type Suite = { name: string; description: string; tasks: Task[]; configs: Config[]; repetitions: number; scorers: string[]; judge?: string; limits: Limits };
-export type Limits = { maxCostUsd: number; maxTurns: number; trialMinutes: number; checkMinutes: number; allowUnpriced: boolean; };
+type Limits = { maxCostUsd: number; maxTurns: number; trialMinutes: number; checkMinutes: number; allowUnpriced: boolean; };
 
-export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type Thinking = (typeof THINKING)[number];
-export const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
+const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"] as const;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MODEL = /^[^/\s]+\/\S+$/;
 const SHA = /^[0-9a-f]{40}$/;
-export const MAX_TRIALS = 200, MAX_REPETITIONS = 10;
+const MAX_TRIALS = 200, MAX_REPETITIONS = 10;
 
 const fail = (where: string, why: string): never => { throw new Error(`${where}: ${why}`); };
 const object = (value: unknown, where: string) => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : fail(where, "must be a mapping");

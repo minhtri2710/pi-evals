@@ -35,13 +35,13 @@ import { computeTrialMetrics, type SessionMetrics, type TrialMetrics } from "./m
 import { transaction, withStore } from "./store.ts";
 import { budgetedRuntime } from "./trial-budget.ts";
 
-export type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "config_budget" | "cancelled";
-export type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
-export type Check = { command: string; code: number; timedOut: boolean; output: string };
-export type Trial = { id: string; task: string; config: string; rep: number; status: TrialStatus; costUsd: number; durationMs: number; checks: Check[]; mode?: BenchMode; metrics?: TrialMetrics; error?: string };
-export type RunOutcome = { id: string; status: RunStatus; spentUsd: number; trials: Trial[]; error?: string };
+type TrialStatus = "passed" | "failed" | "done" | "error" | "setup_failed" | "timeout" | "turn_limit" | "budget" | "config_budget" | "cancelled";
+type RunStatus = "running" | "done" | "budget" | "cancelled" | "failed" | "interrupted";
+type Check = { command: string; code: number; timedOut: boolean; output: string };
+type Trial = { id: string; task: string; config: string; rep: number; status: TrialStatus; costUsd: number; durationMs: number; checks: Check[]; mode?: BenchMode; metrics?: TrialMetrics; error?: string };
+type RunOutcome = { id: string; status: RunStatus; spentUsd: number; trials: Trial[]; error?: string };
 
-export type BenchDeps = {
+type BenchDeps = {
   dataDir: string;
   runtime: ModelRuntime;
   /** Where trial clones are made; the system temp directory by default. */
@@ -56,7 +56,7 @@ export type BenchDeps = {
 const TOOL_BUILDERS: PiToolBuilders = { createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition };
 
 const modeOf = (config: Config): BenchMode => config.mode ?? "solo";
-export type ResolveExtensionOptions = { agentDir?: string; env?: NodeJS.ProcessEnv; siblingRoot?: string };
+type ResolveExtensionOptions = { agentDir?: string; env?: NodeJS.ProcessEnv; siblingRoot?: string };
 
 const modePackage = (mode: Exclude<BenchMode, "solo">) => mode === "teamwork" ? "pi-teamwork" : "pi-swarm";
 const modeEnvVar = (mode: Exclude<BenchMode, "solo">) => mode === "teamwork" ? "PI_EVALS_TEAMWORK_EXTENSION" : "PI_EVALS_SWARM_EXTENSION";
