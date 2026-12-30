@@ -302,6 +302,38 @@ test("the scorers view marks a judge the model registry does not know, through e
   } finally { await e.done(); }
 });
 
+test("scoring shows which judge is running, per scorer, and clears it after success and a judge error", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    for (const name of ["a", "b"]) await writeFile(join(evalsDir(), "scorers", `${name}.md`), "---\ndescription: d\n---\nr\n");
+    // A benchmark running beside the score keeps its own status.
+    const status = new Map([["pi-evals", "benchmark"]]), seen: [string, string | undefined][][] = [];
+    e.ctx.ui.setStatus = (key: string, value: string | undefined) => { if (value === undefined) status.delete(key); else status.set(key, value); };
+    const answer = (text: string) => () => { seen.push([...status]); return fauxAssistantMessage(text); };
+    const verdict = '{"score": 6, "rationale": "r", "findings": []}';
+    const idle = [["pi-evals", "benchmark"]];
+    const during = (name: string) => [...idle, ["pi-evals-score", `judging ${name} by faux/m`]];
+    e.ctx.ui.confirm = async () => { assert.deepEqual([...status], idle, "nothing before approval"); return true; };
+
+    e.faux.setResponses([answer(verdict), answer(verdict)]);
+    await e.commands.evals.handler("score a,b", e.ctx);
+    assert.deepEqual(seen.splice(0), [during("a"), during("b")]);
+    assert.deepEqual([...status], idle);
+
+    e.faux.setResponses([answer("no verdict")]);
+    await e.commands.evals.handler("score a", e.ctx);
+    assert.deepEqual(seen.splice(0), [during("a")]);
+    assert.deepEqual([...status], idle);
+    assert.match(e.notes.at(-1)!, /JSON object/);
+
+    const updates: string[] = [];
+    e.faux.setResponses([answer(verdict), answer(verdict)]);
+    await e.tools.eval_score.execute("t", { scorers: ["a", "b"] }, undefined, (update: any) => updates.push(update.content[0].text), e.ctx);
+    assert.deepEqual(updates, ["judging a by faux/m", "judging b by faux/m"]);
+  } finally { await e.done(); }
+});
+
 test("approve forwards the abort signal to ctx.ui.confirm", async () => {
   const e = await load({ hasUI: true });
   try {

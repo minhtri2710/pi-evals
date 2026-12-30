@@ -244,7 +244,7 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  async function score(params: { scorers: string[]; session?: string; judge?: string }, ctx: ExtensionContext, signal?: AbortSignal) {
+  async function score(params: { scorers: string[]; session?: string; judge?: string }, ctx: ExtensionContext, signal?: AbortSignal, onUpdate?: (line: string | undefined) => void) {
     const all = await loadScorers(evalsDir());
     const picked = params.scorers.map((name) => all.get(name) ?? (() => { throw new Error(`no scorer ${name} in ${join(evalsDir(), "scorers")}`); })());
     let target: string, messages: readonly unknown[];
@@ -279,16 +279,19 @@ export default function (pi: ExtensionAPI) {
       `${target}: ${judges.map(({ scorer, model }) => `${scorer.name} by ${model.provider}/${model.id}`).join(", ")}.\nThe transcript (about ${Math.ceil(transcript.length / 4)} tokens) is sent to each judge.`,
       signal);
     const lines: string[] = [];
-    for (const { scorer, model } of judges) {
-      signal?.throwIfAborted();
-      const verdict = await judge(async (m, context, abort) => {
-        const answer = await ctx.modelRegistry.complete(m, context, { signal: abort });
-        if (answer.usage) spend("eval-judge", ctx)(m.provider, m.id, answer.usage);
-        return answer;
-      }, model, scorer, transcript, signal);
-      saveScore(evalsDir(), target, scorer.name, `${model.provider}/${model.id}`, verdict);
-      lines.push(`${scorer.name}: ${verdict.score}/10 · ${verdict.rationale}${verdict.findings.map((item) => `\n  - ${item}`).join("")}`);
-    }
+    try {
+      for (const { scorer, model } of judges) {
+        signal?.throwIfAborted();
+        onUpdate?.(`judging ${scorer.name} by ${model.provider}/${model.id}`);
+        const verdict = await judge(async (m, context, abort) => {
+          const answer = await ctx.modelRegistry.complete(m, context, { signal: abort });
+          if (answer.usage) spend("eval-judge", ctx)(m.provider, m.id, answer.usage);
+          return answer;
+        }, model, scorer, transcript, signal);
+        saveScore(evalsDir(), target, scorer.name, `${model.provider}/${model.id}`, verdict);
+        lines.push(`${scorer.name}: ${verdict.score}/10 · ${verdict.rationale}${verdict.findings.map((item) => `\n  - ${item}`).join("")}`);
+      }
+    } finally { onUpdate?.(undefined); }
     return `${target}\n${lines.join("\n")}\n(Judge output is model opinion, not verification.)`;
   }
 
@@ -336,7 +339,7 @@ export default function (pi: ExtensionAPI) {
         " each call. The current session by default, or another by id or .jsonl path. The score is stored and readable" +
         " with eval_read view scores.",
     parameters: ScoreSchema,
-    async execute(_id, params, signal, _onUpdate, ctx) { return text(await score(params, ctx, signal)); } });
+    async execute(_id, params, signal, onUpdate, ctx) { return text(await score(params, ctx, signal, (line) => line && onUpdate?.({ content: [{ type: "text", text: line }], details: undefined }))); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_benchmark", label: "Evals Benchmark", annotations: { openWorldHint: true, destructiveHint: false },
     description:
       "Run a benchmark suite (evals/suites/<suite>/): every task × config × repetition in a temporary clone of the" +
@@ -395,7 +398,7 @@ export default function (pi: ExtensionAPI) {
         void run().then((out) => end(out, "info"), (error) => end(message(error), "error"));
         return;
       }
-      else if (verb === "score" && rest.length === 1) out = await score({ scorers: rest[0]!.split(",") }, ctx);
+      else if (verb === "score" && rest.length === 1) out = await score({ scorers: rest[0]!.split(",") }, ctx, undefined, (line) => ctx.ui.setStatus("pi-evals-score", line));
       else if (verb === "cancel" && rest.length <= 1) { const ids = rest[0] ? [rest[0]] : activeRuns(); const done = ids.filter(cancelRun); out = done.length ? `Cancelling ${done.join(", ")}.` : "No running benchmarks."; }
       else { ctx.ui.notify(USAGE, "warning"); return; }
       ctx.ui.notify(out, "info");
