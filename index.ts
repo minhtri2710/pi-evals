@@ -62,6 +62,11 @@ type TrialRow = {
   error: string | null
 };
 type ScoreRow = { created: number; target: string; scorer: string; judge: string; score: number; rationale: string; findings: string };
+/** The model a judge spec names, if the session's registry has it. */
+const judgeModel = (registry: ExtensionContext["modelRegistry"], spec: string) => {
+  const parsed = parseModel(spec);
+  return parsed ? registry.find(parsed.provider, parsed.modelId) : undefined;
+};
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const text = (value: string) => {
   const truncated = truncateHead(value);
@@ -154,7 +159,7 @@ export default function (pi: ExtensionAPI) {
   }
   const spend = (kind: string, ctx: ExtensionContext) => (provider: string, model: string, usage: UsageRecord["usage"]) => reach(pi, ctx, (pi) => pi.appendUsage({ kind, provider, model, usage }));
 
-  async function read(params: { view: string; group?: Group; period?: string; project?: string; id?: string; limit?: number }, signal?: AbortSignal): Promise<string> {
+  async function read(params: { view: string; group?: Group; period?: string; project?: string; id?: string; limit?: number }, ctx: ExtensionContext, signal?: AbortSignal): Promise<string> {
     const limit = params.limit ?? 20;
     switch (params.view) {
       case "summary": { const filter = periodFilter(params.period, params.project); return formatSummary(await withIndex(signal, (db) => summary(db, filter)), filter.label + (params.project ? ` · project ~ ${params.project}` : "")); }
@@ -176,7 +181,7 @@ export default function (pi: ExtensionAPI) {
       }
       case "scorers": {
         const scorers = await loadScorers(evalsDir());
-        return scorers.size ? [...scorers.values()].map((scorer) => `${scorer.name}: ${scorer.description}${scorer.judge ? ` · judge ${scorer.judge}` : ""}`).join("\n") : `No scorers in ${join(evalsDir(), "scorers")}.`;
+        return scorers.size ? [...scorers.values()].map((scorer) => `${scorer.name}: ${scorer.description}${!scorer.judge ? "" : judgeModel(ctx.modelRegistry, scorer.judge) ? ` · judge ${scorer.judge}` : ` · judge model ${scorer.judge} is not known`}`).join("\n") : `No scorers in ${join(evalsDir(), "scorers")}.`;
       }
       case "runs": {
         reapRuns(evalsDir());
@@ -264,8 +269,7 @@ export default function (pi: ExtensionAPI) {
     const judges = picked.map((scorer) => {
       const spec = params.judge ?? scorer.judge ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
       if (!spec) throw new Error(`scorer ${scorer.name} has no judge and the session has no model`);
-      const parsed = parseModel(spec);
-      const model = parsed ? ctx.modelRegistry.find(parsed.provider, parsed.modelId) : undefined;
+      const model = judgeModel(ctx.modelRegistry, spec);
       if (!model) throw new Error(`judge model ${spec} is not known`);
       return { scorer, model: model as Model<Api> };
     });
@@ -325,7 +329,7 @@ export default function (pi: ExtensionAPI) {
         " tool/model/extension/worker), errors (by cause), skills, sessions (period 24h/7d/4w/all, project filter), suites, scorers, runs," +
         " run (id), scores (id = session:<id> or trial:<id>).",
     parameters: ReadSchema,
-    async execute(_id, params, signal) { return text(await read(params, signal)); } });
+    async execute(_id, params, signal, _onUpdate, ctx) { return text(await read(params, ctx, signal)); } });
   pi.registerTool({ ...TOOL_EXPOSURE, name: "eval_score", label: "Evals Score", annotations: { openWorldHint: true },
     description:
       "Score a session's transcript with LLM-judge scorers (evals/scorers/<name>.md). Spends tokens: the user approves" +
@@ -378,10 +382,10 @@ export default function (pi: ExtensionAPI) {
         return;
       }
       let out: string;
-      if (verb === "tools" && rest.length <= 2) out = await read({ view: verb, period: rest[0], group: rest[1] as Group | undefined });
-      else if (verb === "summary" || verb === "errors" || verb === "skills" || verb === "sessions") out = await read({ view: verb, period: rest[0] });
-      else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb });
-      else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] });
+      if (verb === "tools" && rest.length <= 2) out = await read({ view: verb, period: rest[0], group: rest[1] as Group | undefined }, ctx);
+      else if (verb === "summary" || verb === "errors" || verb === "skills" || verb === "sessions") out = await read({ view: verb, period: rest[0] }, ctx);
+      else if (verb === "suites" || verb === "scorers" || verb === "runs") out = await read({ view: verb }, ctx);
+      else if (verb === "run" && rest.length === 1) out = await read({ view: "run", id: rest[0] }, ctx);
       else if (verb === "compare" && rest.length) out = formatComparison(withStore(evalsDir(), (db) => compareRuns(db, rest)));
       else if (verb === "benchmark" && rest.length === 1) {
         ctx.ui.notify(`Benchmark ${rest[0]} starting; /evals cancel stops it.`, "info");

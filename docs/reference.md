@@ -12,7 +12,7 @@ For people who already use pi-evals and want the details. New here? Start with t
 
 ## Writing a scorer
 
-Save `<agent dir>/evals/scorers/<name>.md`. `judge` is an optional `provider/model`; without it the session's model judges.
+Save `<agent dir>/evals/scorers/<name>.md`. `judge` is an optional `provider/model`; without it the session's model judges. The scorers view marks a `judge` the session's model registry does not know.
 
 ```markdown
 ---

@@ -287,6 +287,21 @@ test("eval tool text output is capped with truncateHead", async () => {
   } finally { await e.done(); }
 });
 
+test("the scorers view marks a judge the model registry does not know, through eval_read and /evals", async () => {
+  const e = await load({ hasUI: true });
+  try {
+    await mkdir(join(evalsDir(), "scorers"), { recursive: true });
+    for (const [name, judge] of [["gone", "judge: faux/gone\n"], ["known", "judge: faux/m\n"], ["own", ""]])
+      await writeFile(join(evalsDir(), "scorers", `${name}.md`), `---\ndescription: d\n${judge}---\nr\n`);
+    const expected = "gone: d · judge model faux/gone is not known\nknown: d · judge faux/m\nown: d";
+    const res = await e.tools.eval_read.execute("t", { view: "scorers" }, undefined, undefined, e.ctx);
+    assert.equal(res.content[0].text, expected);
+    await e.commands.evals.handler("scorers", e.ctx);
+    assert.deepEqual(e.notes, [expected]);
+    assert.equal(e.faux.state.callCount, 0);
+  } finally { await e.done(); }
+});
+
 test("approve forwards the abort signal to ctx.ui.confirm", async () => {
   const e = await load({ hasUI: true });
   try {
